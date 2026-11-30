@@ -1,8 +1,7 @@
 name: 监控上游、汉化编译与打包发布
 
-# 安全说明（Public 仓库防 Secret 泄露）：
-# 仅响应定时巡检、手动触发以及本仓库 main 分支推送，绝不监听 pull_request / pull_request_target，
-# 外部 Fork 提交 PR 无法触发工作流，也无法读取任何 Secrets 或 GITHUB_TOKEN。
+# 工作流响应定时巡检、手动触发和 main 分支推送。
+# 模型凭据仅注入 XML 翻译步骤，仓库写权限仅授予发布任务。
 on:
   schedule:
     - cron: "0 */6 * * *"
@@ -21,7 +20,11 @@ on:
         type: boolean
         default: false
       force_xml:
-        description: "强制重新翻译并打包 patch1-zh.zip"
+        description: "重新打包 XML，仅翻译未收录词条"
+        type: boolean
+        default: false
+      verify_translation:
+        description: "用一条独立样例验证模型 API"
         type: boolean
         default: false
 
@@ -30,8 +33,7 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: write
-  models: read
+  contents: read
 
 jobs:
   check-upstream:
@@ -83,7 +85,7 @@ jobs:
             XML_CHANGED=true
             REASONS+=("VI-Patch")
           fi
-          if [ "${{ inputs.force_xml }}" = "true" ]; then
+          if [ "${{ inputs.force_xml }}" = "true" ] || [ "${{ inputs.verify_translation }}" = "true" ]; then
             XML_CHANGED=true
             REASONS+=("补丁包重建")
           fi
@@ -287,6 +289,7 @@ jobs:
           LLM_API_URL: ${{ secrets.LLM_API_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
+          VERIFY_TRANSLATION_API: ${{ inputs.verify_translation }}
         run: python3 scripts/build_zh_patches.py
 
       - name: 上传中文补丁包与摘要
@@ -303,6 +306,14 @@ jobs:
   publish-release:
     name: 回写状态并发布 Release
     needs: [check-upstream, build-payload, build-xml-pack]
+    permissions:
+      contents: write
+    env:
+      SYS_SHA: ${{ needs.check-upstream.outputs.sys_sha }}
+      BASE_GAME_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
+      GAME_TAG: ${{ needs.check-upstream.outputs.game_tag }}
+      VI_SHA: ${{ needs.check-upstream.outputs.vi_sha }}
+      CHANGE_LABEL: ${{ needs.check-upstream.outputs.change_label }}
     if: |
       always() &&
       (needs.build-payload.result == 'success' || needs.build-xml-pack.result == 'success') &&
@@ -353,17 +364,17 @@ jobs:
           fi
 
           ls -lh final-assets/
-          (cd final-assets && sha256sum * > SHA256SUMS.txt)
+          (cd final-assets && sha256sum -- * > SHA256SUMS.txt)
 
       - name: 回写最新上游状态与翻译词典
         run: |
           set -euo pipefail
           mkdir -p state
           jq -n \
-            --arg base "${{ needs.check-upstream.outputs.base_game_tag }}" \
-            --arg sys "${{ needs.check-upstream.outputs.sys_sha }}" \
-            --arg game "${{ needs.check-upstream.outputs.game_tag }}" \
-            --arg vi "${{ needs.check-upstream.outputs.vi_sha }}" \
+            --arg base "$BASE_GAME_TAG" \
+            --arg sys "$SYS_SHA" \
+            --arg game "$GAME_TAG" \
+            --arg vi "$VI_SHA" \
             '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch:$vi}' > state/upstream.json
 
           git config user.name "github-actions[bot]"
@@ -382,24 +393,25 @@ jobs:
           TAG="zh-$(date -u +%Y%m%d-%H%M%S)"
           NOTES_FILE="release_notes.md"
           cat > "$NOTES_FILE" <<EOF
-          # PS Patch System 中文整合版（$TAG）
+          # PS Patch System 中文整合版（${TAG}）
 
-          > **本次更新触发源**：${{ needs.check-upstream.outputs.change_label }}
+          > **本次更新触发源**：$CHANGE_LABEL
 
           ## 上游同步版本
-          - **ps-patch-system**：\`${{ needs.check-upstream.outputs.sys_sha }}\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
-          - **PS-Game-Patch**：基线 \`${{ needs.check-upstream.outputs.base_game_tag }}\` / 最新 \`${{ needs.check-upstream.outputs.game_tag }}\`
-          - **VI-Patch (GTA VI PS5)**：\`${{ needs.check-upstream.outputs.vi_sha }}\`
+          - **ps-patch-system**：\`$SYS_SHA\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
+          - **PS-Game-Patch**：基线 \`$BASE_GAME_TAG\` / 最新 \`$GAME_TAG\`
+          - **VI-Patch (GTA VI PS5)**：\`$VI_SHA\`
 
           EOF
 
-          if [ -f xml_summary.txt ]; then
-            echo "## 补丁包统计" >> "$NOTES_FILE"
-            cat xml_summary.txt >> "$NOTES_FILE"
-            echo "" >> "$NOTES_FILE"
-          fi
+          {
+            if [ -f xml_summary.txt ]; then
+              echo "## 补丁包统计"
+              cat xml_summary.txt
+              echo ""
+            fi
 
-          cat >> "$NOTES_FILE" <<'EOF'
+            cat <<'EOF'
           ## 按需下载说明
           - **仅更新 GTA VI (VI-Patch)（日常推荐，免覆盖全库）**：
             直接下载附件中的 **`PPSA38500.xml`**（免解压单文件）或 **`vi-patch-zh.zip`**，通过 FTP 覆盖上传到主机 `/data/user/patches/xml_prospero/PPSA38500.xml` 即可。
@@ -414,9 +426,10 @@ jobs:
           ## 文件校验（SHA256）
           ```text
           EOF
-          cat final-assets/SHA256SUMS.txt >> "$NOTES_FILE"
-          echo '```' >> "$NOTES_FILE"
+            cat final-assets/SHA256SUMS.txt
+            echo '```'
+          } >> "$NOTES_FILE"
 
           gh release create "$TAG" final-assets/* \
-            --title "PS Patch System 中文整合版 $TAG [${{ needs.check-upstream.outputs.change_label }}]" \
+            --title "PS Patch System 中文整合版 $TAG [$CHANGE_LABEL]" \
             --notes-file "$NOTES_FILE"

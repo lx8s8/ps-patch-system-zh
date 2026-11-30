@@ -4,20 +4,18 @@
   1. 以历史 Release (1792785960) 为底包全量收录，若上游 PS-Game-Patch 有更新 Release 则增量叠加合并；
   2. 拉取 ZiZc3/VI-Patch 下所有 src/*.xml（如 PPSA38500.xml）并智能合并到 patches/xml_prospero/；
   3. 仅翻译 <Metadata> 的 Title / Name / Note 三个展示字段，优先复用持久化词典锁死 calc_hash；
-  4. 增量翻译支持双模式：
-       - 若配置了自有 LLM_API_KEY，则使用 LLM_API_URL + LLM_API_KEY + LLM_MODEL；
-       - 否则若存在 GITHUB_TOKEN，则自动使用 GitHub Models (免费内置，无需外部密钥)；
-       - 若全部词条均命中本地词典，则完全不发起任何翻译 API 请求；
+  4. 增量翻译使用 LLM_API_URL、LLM_API_KEY 和 LLM_MODEL，仅请求未命中词典的词条；
   5. 严格校验所有 XML 合法性与 <PatchList>/<Line> 字节级零篡改，最终生成 dist/patch1-zh.zip。
 """
 
 from datetime import datetime, timezone
+import http.client
 import io
 import json
 import os
 from pathlib import Path
-import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
@@ -34,9 +32,6 @@ GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
 LLM_API_URL = os.environ.get("LLM_API_URL", "").strip()
 LLM_MODEL = os.environ.get("LLM_MODEL", "").strip()
-
-GITHUB_MODELS_URL = "https://models.github.ai/inference/chat/completions"
-GITHUB_MODELS_DEFAULT_MODEL = "openai/gpt-4o-mini"
 
 
 def http_get(url: str, use_github_auth: bool = False) -> bytes:
@@ -61,30 +56,29 @@ def save_json(path: Path, data: dict[str, str]) -> None:
     path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def resolve_llm_config() -> tuple[str, str, str, str] | None:
-    """返回 (mode_name, api_url, api_key, model)。不打印任何敏感凭据。"""
-    if LLM_API_KEY:
-        url = LLM_API_URL or "https://api.openai.com/v1/chat/completions"
-        model = LLM_MODEL or "gpt-4o-mini"
-        return ("custom-secret", url, LLM_API_KEY, model)
-    if GITHUB_TOKEN:
-        model = LLM_MODEL or GITHUB_MODELS_DEFAULT_MODEL
-        return ("github-models", GITHUB_MODELS_URL, GITHUB_TOKEN, model)
-    return None
-
-
 def translate_batch(kind: str, items: list[str], glossary: dict[str, str]) -> dict[str, str]:
-    """增量翻译未命中词条，异常时安全回退原文避免中断整包构建。"""
+    """仅返回模型提供的有效译文，其他词条留待下次打包重试。"""
     if not items:
         return {}
 
-    cfg = resolve_llm_config()
-    if cfg is None:
-        print(f"[WARN] 未配置翻译凭据（LLM_API_KEY 或 GITHUB_TOKEN），{len(items)} 条新增 {kind} 暂保留原文")
-        return {s: s for s in items}
+    if not all((LLM_API_URL, LLM_API_KEY, LLM_MODEL)):
+        print(f"[WARN] 请配置 LLM_API_URL、LLM_API_KEY 和 LLM_MODEL，{len(items)} 条 {kind} 暂保留原文")
+        return {}
 
-    mode, api_url, api_key, model = cfg
-    print(f"[INFO] 使用 {mode} ({model}) 增量翻译 {len(items)} 条新增 {kind}...")
+    try:
+        endpoint = urllib.parse.urlsplit(LLM_API_URL)
+    except ValueError:
+        endpoint = None
+    if (
+        endpoint is None
+        or endpoint.scheme != "https"
+        or not endpoint.hostname
+        or endpoint.username is not None
+    ):
+        print(f"[WARN] LLM_API_URL 必须是有效的 HTTPS 接口地址，{len(items)} 条 {kind} 暂保留原文")
+        return {}
+
+    print(f"[INFO] 请求模型 API 翻译 {len(items)} 条 {kind}")
 
     system_prompt = (
         "你是 PlayStation (PS4/PS5) 游戏补丁专业汉化员，请将给定英文词条翻译为准确、地道的简体中文。\n"
@@ -103,7 +97,7 @@ def translate_batch(kind: str, items: list[str], glossary: dict[str, str]) -> di
         chunk = items[idx : idx + batch_size]
         payload = json.dumps(
             {
-                "model": model,
+                "model": LLM_MODEL,
                 "temperature": 0.1,
                 "response_format": {"type": "json_object"},
                 "messages": [
@@ -113,29 +107,36 @@ def translate_batch(kind: str, items: list[str], glossary: dict[str, str]) -> di
             }
         ).encode("utf-8")
 
-        req = urllib.request.Request(
-            api_url,
-            data=payload,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-                "User-Agent": "ps-patch-system-zh-bot/1.0",
-            },
-        )
+        batch_number = idx // batch_size + 1
         try:
+            req = urllib.request.Request(
+                LLM_API_URL,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "User-Agent": "ps-patch-system-zh-bot/1.0",
+                },
+            )
+            req.add_unredirected_header("Authorization", f"Bearer {LLM_API_KEY}")
             with urllib.request.urlopen(req, timeout=120) as resp:
                 body = json.loads(resp.read().decode("utf-8"))
-            content = body["choices"][0]["message"]["content"].strip()
+            content = body["choices"][0]["message"]["content"]
+            if not isinstance(content, str):
+                raise ValueError("模型回复缺少文本")
+            content = content.strip()
             if content.startswith("```"):
                 content = content.strip("`").removeprefix("json").strip()
             parsed = json.loads(content)
+            if not isinstance(parsed, dict):
+                raise ValueError("模型回复缺少 JSON 对象")
             for src in chunk:
                 val = parsed.get(src)
-                result[src] = val.strip() if isinstance(val, str) and val.strip() else src
-        except (urllib.error.URLError, KeyError, json.JSONDecodeError, TimeoutError) as exc:
-            print(f"[WARN] 批次 {idx // batch_size + 1} 翻译失败（{type(exc).__name__}），保留原文兜底")
-            for src in chunk:
-                result[src] = src
+                if isinstance(val, str) and val.strip():
+                    result[src] = val.strip()
+        except urllib.error.HTTPError as exc:
+            print(f"[WARN] {kind} 批次 {batch_number} 翻译失败（HTTP {exc.code}），暂保留原文")
+        except (OSError, http.client.HTTPException, ValueError, KeyError, IndexError, TypeError) as exc:
+            print(f"[WARN] {kind} 批次 {batch_number} 翻译失败（{type(exc).__name__}），暂保留原文")
 
     return result
 
@@ -229,6 +230,14 @@ def merge_vi_patch(files: dict[str, bytes]) -> list[str]:
 
 
 def main() -> None:
+    verify_translation = os.environ.get("VERIFY_TRANSLATION_API") == "true"
+    if verify_translation:
+        sample = "Enable subtitles in the game settings."
+        translation = translate_batch("Note", [sample], {}).get(sample, "")
+        if not any("\u4e00" <= char <= "\u9fff" for char in translation):
+            raise SystemExit("::error::模型 API 验证失败，样例未返回有效中文")
+        print("[OK] 模型 API 验证通过（1 条独立样例）")
+
     files: dict[str, bytes] = {}
 
     # 1. 先加载历史基线 1792785960，保证历史所有 XML 全量保留
@@ -353,8 +362,12 @@ def main() -> None:
         f"- 收录 XML 总数：**{len(parsed_xmls)}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
         f"`xml_prospero`: {dir_counts.get('patches/xml_prospero', 0)}，`xml`: {dir_counts.get('patches/xml', 0)}）\n"
         f"- VI-Patch 独立中文文件：`{', '.join(vi_filenames) if vi_filenames else '无'}`（同步打包为 `vi-patch-zh.zip` 并已合并进 `patch1-zh.zip`）\n"
-        f"- 本次新增翻译词条：Title={len(missing_titles)}，Name={len(missing_names)}，Note={len(missing_notes)}\n"
+        f"- 本次自动翻译成功：Title={len(new_t)}，Name={len(new_n)}，Note={len(new_nt)}\n"
+        f"- 保留原文的待翻译词条：Title={len(missing_titles) - len(new_t)}，"
+        f"Name={len(missing_names) - len(new_n)}，Note={len(missing_notes) - len(new_nt)}\n"
     )
+    if verify_translation:
+        summary += "- 模型 API 验证：通过（1 条独立样例）\n"
     (DIST_DIR / "xml_summary.txt").write_text(summary, encoding="utf-8")
     print(f"[OK] 成功生成 {out_zip} ({out_zip.stat().st_size:,} bytes) 与 {vi_zip} ({vi_zip.stat().st_size:,} bytes)\n{summary}")
 

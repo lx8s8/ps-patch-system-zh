@@ -10,7 +10,7 @@
 
 1. **修复原版中文乱码问号**：移除上游 `patch-web/main.cpp` 中将非 ASCII 字符替换为 `?` 的限制，补全单引号转义与 `Note` 多行 `\n` 自动换行渲染，并完整汉化 WebUI、全局设置项、PS5 快捷方式与系统通知。
 2. **全量历史 XML + VI-Patch 中文整合**：已内置完成 `1792785960` 全部 785 个 XML（去重 515 条）与 `VI-Patch` 21 条补丁的人工精校级中文词典，游戏名采用 `中文译名 (原英文名)` 双语格式，兼顾阅读与检索。
-3. **补丁开关 Hash 永不漂移**：通过 `translations/*.json` 持久化词典锁定译文，上游更新时仅对新增词条增量翻译，确保主机 `!_settings.xml` 中的已启用开关不会因重新翻译而失效。
+3. **通过词典稳定补丁开关 Hash**：通过 `translations/*.json` 持久化已保存的译文，上游更新时仅翻译未命中词典的词条，避免已收录的补丁开关因自动重译而改变 Hash。
 4. **严格零篡改校验**：翻译流程仅修改 `<Metadata>` 的 `Title`、`Name`、`Note` 属性，并通过脚本断言全部 `<PatchList>/<Line>` 地址与字节码 100% 一致。
 
 ## 快捷下载（永久最新直链）
@@ -34,11 +34,25 @@
 3. **打开管理界面**：在主机浏览器访问 `http://127.0.0.1:23900`（或电脑/手机访问 `http://<主机IP>:23900`）。
 4. **GTA VI 特别提示**：使用 `PPSA38500` 的 XML 补丁时**不要**同时注入 `vi-patch.elf`；开启 `60 FPS` 或 `40 FPS` 补丁需同步在“设置”中开启 **强制开启 120Hz 输出**。
 
-## 翻译凭据与公开仓库安全说明
+## 配置自动翻译
 
-- **默认零密钥模式（推荐，零泄露风险）**：Workflow 已声明 `permissions: models: read`，在未配置任何外部 Secret 时，若上游出现新增英文词条，会自动通过内置 `GITHUB_TOKEN` 调用 **GitHub Models** 完成增量翻译。
-- **可选自定义模型 API**：如需指定自己的 OpenAI 兼容模型，可在 `Settings → Secrets and variables → Actions` 中添加 `LLM_API_KEY`、`LLM_API_URL`、`LLM_MODEL`。本工作流**不监听 `pull_request` / `pull_request_target`**，外部 Fork PR 无法执行脚本或读取 Secrets。
-- **在线人工校对**：直接在 GitHub 网页编辑 `translations/titles.json`、`names.json` 或 `notes.json` 并提交至 `main`，即可自动触发重新打包发版。
+在模型服务商后台创建 API Key，然后在仓库 [Settings → Secrets and variables → Actions](../../settings/secrets/actions) 的 **Repository secrets** 中添加以下三项。
+
+| Secret | DeepSeek Flash | OpenAI GPT-4.1 mini |
+| --- | --- | --- |
+| `LLM_API_KEY` | DeepSeek API Key | OpenAI API Key |
+| `LLM_API_URL` | `https://api.deepseek.com/chat/completions` | `https://api.openai.com/v1/chat/completions` |
+| `LLM_MODEL` | `deepseek-flash` | `gpt-4.1-mini` |
+
+其他模型可通过 OpenAI 兼容的 HTTPS Chat Completions 接口接入。服务需接受 `response_format: {"type":"json_object"}` 和 `temperature: 0.1`。`LLM_API_URL` 填完整请求地址。 [DeepSeek API 文档](https://api-docs.deepseek.com/guides/json_mode/) · [OpenAI 模型文档](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
+
+配置好后，可在 [Actions 工作流](../../actions/workflows/sync-and-release.yml) 点击 **Run workflow**，开启 `force_xml` 重新打包。词典里已有的译文会直接复用。缺少配置或模型调用失败时，补丁包会保留对应词条的原文，并在下次 XML 打包时重试。发布摘要会分别显示翻译成功和待翻译的数量。
+
+首次接入或更换密钥时，可在同一次手动运行中勾选 `verify_translation`。工作流会额外发送一条独立样例，验证模型能返回中文。样例不会写入词典或补丁包，验证失败会在发布前停止。
+
+实际 API Key 只填到 Repository secrets，避免写进代码、工作流文件和提交记录。三个 Secret 只注入 XML 翻译步骤，工作流仅在发布任务中授予仓库写权限，外部 fork PR 不会触发该工作流。
+
+人工校对可直接编辑 `translations/titles.json`、`translations/names.json` 或 `translations/notes.json`，提交到 `main` 后会触发重新打包。
 
 ## 致谢与声明
 
