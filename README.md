@@ -4,22 +4,23 @@
 
 - 核心框架：[illusionyy/ps-patch-system](https://github.com/illusionyy/ps-patch-system)（Apache-2.0）
 - 游戏补丁库：[illusionyy/PS-Game-Patch](https://github.com/illusionyy/PS-Game-Patch)（包含 `1792785960` 历史全量底包及后续更新）
-- GTA VI 专项补丁：[ZiZc3/VI-Patch](https://github.com/ZiZc3/VI-Patch)（`PPSA38500.xml` 自动并入 `xml_prospero`）
+- GTA VI 专项补丁跟踪上游最新正式 Release 的 `PPSA38500-XML.zip` 附件。 [ZiZc3/VI-Patch Releases](https://github.com/ZiZc3/VI-Patch/releases)
 
 ## 核心特性
 
 1. **修复原版中文乱码问号**：移除上游 `patch-web/main.cpp` 中将非 ASCII 字符替换为 `?` 的限制，补全单引号转义与 `Note` 多行 `\n` 自动换行渲染，并完整汉化 WebUI、全局设置项、PS5 快捷方式与系统通知。
-2. **全量历史 XML + VI-Patch 中文整合**：已内置完成 `1792785960` 全部 785 个 XML（去重 515 条）与 `VI-Patch` 21 条补丁的人工精校级中文词典，游戏名采用 `中文译名 (原英文名)` 双语格式，兼顾阅读与检索。
+2. **全量历史 XML + VI-Patch 中文整合**：全量包保留历史 `1792785960` 补丁库，GTA VI 部分集成最新游戏版本。VI-Patch 独立包收录同一上游附件里的所有版本，并提供可直接安装的多版本 XML。游戏名使用 `中文译名 (原英文名)` 双语格式。
 3. **通过词典稳定补丁开关 Hash**：通过 `translations/*.json` 持久化已保存的译文，上游更新时仅翻译未命中词典的词条，避免已收录的补丁开关因自动重译而改变 Hash。
 4. **严格零篡改校验**：翻译流程仅修改 `<Metadata>` 的 `Title`、`Name`、`Note` 属性，并通过脚本断言全部 `<PatchList>/<Line>` 地址与字节码 100% 一致。
+5. **按本机版本展开补丁**。WebUI 详情页按 Title ID 从主机的安装数据库和游戏元数据识别 PS4 或 PS5 游戏版本。匹配组默认展开，其他组折叠。识别不到或想查看其他版本时，可从下拉框手动选择。
 
 ## 快捷下载（永久最新直链）
 
 | 下载项 | 适用场景 | 永久最新直链 |
 | :--- | :--- | :--- |
-| **`PPSA38500.xml`** | **仅更新 GTA VI (VI-Patch)（日常推荐，免解压）**，直接覆盖到 `/data/user/patches/xml_prospero/` | [下载最新 PPSA38500.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/PPSA38500.xml) |
-| **`vi-patch-zh.zip`** | 仅更新 VI-Patch 独立压缩包（保留 `patches/xml_prospero/` 目录结构） | [下载最新 vi-patch-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/vi-patch-zh.zip) |
-| **`patch1-zh.zip`** | **首次安装 / 全量补丁库**（含历史 `1792785960` 全部游戏 + VI-Patch，共 786+ XML） | [下载最新 patch1-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch1-zh.zip) |
+| **`PPSA38500.xml`** | 适用于 VI-Patch 支持的最新 GTA VI 游戏版本，可下载单文件直接覆盖 | [下载最新 PPSA38500.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/PPSA38500.xml) |
+| **`vi-patch-zh.zip`** | 包含可直接安装的多版本 XML，以及 `<游戏版本>/PPSA38500.xml` 单版本目录 | [下载最新 vi-patch-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/vi-patch-zh.zip) |
+| **`patch1-zh.zip`** | 首次安装或全量更新。GTA VI 部分采用 VI-Patch 支持的最新游戏版本 | [下载最新 patch1-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch1-zh.zip) |
 | **PS5 汉化 Payload** | PS5 注入用（压缩加载版 / 未压缩备用） | [loader-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-prospero.elf) / [bundle-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-prospero.elf) |
 | **PS4 汉化 Payload** | PS4 注入用（压缩加载版 / 未压缩备用） | [loader-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-orbis.elf) / [bundle-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-orbis.elf) |
 
@@ -32,7 +33,9 @@
    - **PS4**：`patch-bundle-loader-orbis.elf`（解压异常时改用 `patch-bundle-orbis.elf`）
    - **PS5**：`patch-bundle-loader-prospero.elf`（解压异常时改用 `patch-bundle-prospero.elf`）
 3. **打开管理界面**：在主机浏览器访问 `http://127.0.0.1:23900`（或电脑/手机访问 `http://<主机IP>:23900`）。
-4. **GTA VI 特别提示**：使用 `PPSA38500` 的 XML 补丁时**不要**同时注入 `vi-patch.elf`；开启 `60 FPS` 或 `40 FPS` 补丁需同步在“设置”中开启 **强制开启 120Hz 输出**。
+4. **GTA VI 多版本安装**。从 `vi-patch-zh.zip` 取出 `patches/xml_prospero/PPSA38500.xml`，上传到 `/data/user/patches/xml_prospero/`。这一个文件可让 WebUI 查看所有收录版本。也可以从版本目录取出 `PPSA38500.xml`，或把带版本号的附件重命名为这个文件名，只安装单个版本。全量更新会覆盖为最新版 XML，需要多版本时再覆盖安装独立包中的文件。使用 GTA VI XML 补丁时避免同时注入 `vi-patch.elf`。开启 `60 FPS` 或 `40 FPS` 时，在设置中开启 **强制开启 120Hz 输出**。
+
+工作流在 VI-Patch Release 标签或 XML 附件 ID 变化时重建补丁包。脚本从每份 XML 的 `AppVer` 识别游戏版本，并按版本号的数字分段比较。后续上游在同一附件结构中增加版本时，独立包会自动收录，全量包会自动选用最新版本。
 
 ## 配置自动翻译
 

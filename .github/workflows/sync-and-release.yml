@@ -45,7 +45,8 @@ jobs:
       sys_sha: ${{ steps.check.outputs.sys_sha }}
       game_tag: ${{ steps.check.outputs.game_tag }}
       base_game_tag: ${{ steps.check.outputs.base_game_tag }}
-      vi_sha: ${{ steps.check.outputs.vi_sha }}
+      vi_tag: ${{ steps.check.outputs.vi_tag }}
+      vi_asset_id: ${{ steps.check.outputs.vi_asset_id }}
       change_label: ${{ steps.check.outputs.change_label }}
     steps:
       - name: Checkout 本仓库
@@ -62,12 +63,18 @@ jobs:
 
           SYS_SHA=$(gh api repos/illusionyy/ps-patch-system/commits/main --jq .sha)
           GAME_TAG=$(gh api repos/illusionyy/PS-Game-Patch/releases/latest --jq .tag_name)
-          VI_SHA=$(gh api repos/ZiZc3/VI-Patch/commits/main --jq .sha)
+          VI_RELEASE=$(gh api repos/ZiZc3/VI-Patch/releases/latest)
+          VI_TAG=$(jq -er '.tag_name' <<< "$VI_RELEASE")
+          if ! VI_ASSET_ID=$(jq -er '.assets[] | select(.name == "PPSA38500-XML.zip" and .state == "uploaded") | .id' <<< "$VI_RELEASE"); then
+            echo "::error::VI-Patch Release $VI_TAG 缺少 PPSA38500-XML.zip 附件"
+            exit 1
+          fi
 
           BASE_GAME_TAG=$(jq -r '.base_game_patch_tag // "1792785960"' state/upstream.json 2>/dev/null || echo "1792785960")
           OLD_SYS=$(jq -r '.ps_patch_system // ""' state/upstream.json 2>/dev/null || echo "")
           OLD_GAME=$(jq -r '.ps_game_patch_tag // ""' state/upstream.json 2>/dev/null || echo "")
-          OLD_VI=$(jq -r '.vi_patch // ""' state/upstream.json 2>/dev/null || echo "")
+          OLD_VI_TAG=$(jq -r '.vi_patch_tag // ""' state/upstream.json 2>/dev/null || echo "")
+          OLD_VI_ASSET_ID=$(jq -r '.vi_patch_asset_id // ""' state/upstream.json 2>/dev/null || echo "")
 
           SYS_CHANGED=false
           XML_CHANGED=false
@@ -81,7 +88,7 @@ jobs:
             XML_CHANGED=true
             REASONS+=("PS-Game-Patch")
           fi
-          if [ "$VI_SHA" != "$OLD_VI" ]; then
+          if [ "$VI_TAG" != "$OLD_VI_TAG" ] || [ "$VI_ASSET_ID" != "$OLD_VI_ASSET_ID" ]; then
             XML_CHANGED=true
             REASONS+=("VI-Patch")
           fi
@@ -115,7 +122,7 @@ jobs:
 
           echo "ps-patch-system: $OLD_SYS -> $SYS_SHA (rebuild=$SYS_CHANGED)"
           echo "PS-Game-Patch:   $OLD_GAME -> $GAME_TAG (base=$BASE_GAME_TAG)"
-          echo "VI-Patch:        $OLD_VI -> $VI_SHA (rebuild_xml=$XML_CHANGED)"
+          echo "VI-Patch:        $OLD_VI_TAG ($OLD_VI_ASSET_ID) -> $VI_TAG ($VI_ASSET_ID) (rebuild_xml=$XML_CHANGED)"
           echo "change_label:    $CHANGE_LABEL"
 
           {
@@ -124,7 +131,8 @@ jobs:
             echo "sys_sha=$SYS_SHA"
             echo "game_tag=$GAME_TAG"
             echo "base_game_tag=$BASE_GAME_TAG"
-            echo "vi_sha=$VI_SHA"
+            echo "vi_tag=$VI_TAG"
+            echo "vi_asset_id=$VI_ASSET_ID"
             echo "change_label=$CHANGE_LABEL"
           } >> "$GITHUB_OUTPUT"
 
@@ -284,8 +292,7 @@ jobs:
         env:
           BASE_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
           LATEST_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.game_tag }}
-          VI_PATCH_REF: ${{ needs.check-upstream.outputs.vi_sha }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VI_PATCH_TAG: ${{ needs.check-upstream.outputs.vi_tag }}
           LLM_API_URL: ${{ secrets.LLM_API_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}
@@ -312,13 +319,14 @@ jobs:
       SYS_SHA: ${{ needs.check-upstream.outputs.sys_sha }}
       BASE_GAME_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
       GAME_TAG: ${{ needs.check-upstream.outputs.game_tag }}
-      VI_SHA: ${{ needs.check-upstream.outputs.vi_sha }}
+      VI_TAG: ${{ needs.check-upstream.outputs.vi_tag }}
+      VI_ASSET_ID: ${{ needs.check-upstream.outputs.vi_asset_id }}
       CHANGE_LABEL: ${{ needs.check-upstream.outputs.change_label }}
     if: |
       always() &&
       (needs.build-payload.result == 'success' || needs.build-xml-pack.result == 'success') &&
-      needs.build-payload.result != 'failure' &&
-      needs.build-xml-pack.result != 'failure'
+      (needs.build-payload.result == 'success' || needs.build-payload.result == 'skipped') &&
+      (needs.build-xml-pack.result == 'success' || needs.build-xml-pack.result == 'skipped')
     runs-on: ubuntu-latest
     steps:
       - name: Checkout 本仓库
@@ -347,10 +355,13 @@ jobs:
           find release-staging -type f -name '*.json' -exec cp {} translations/ \;
 
           # 防呆断言：本次构建成功但未收集到产物则直接中断
-          if [ "${{ needs.build-xml-pack.result }}" = "success" ] && { [ ! -f final-assets/patch1-zh.zip ] || [ ! -f final-assets/vi-patch-zh.zip ]; }; then
-            echo "::error::未在 release-staging 中找到 patch1-zh.zip 或 vi-patch-zh.zip"
-            find release-staging -maxdepth 4 -ls
-            exit 1
+          if [ "${{ needs.build-xml-pack.result }}" = "success" ]; then
+            for asset in patch1-zh.zip vi-patch-zh.zip PPSA38500.xml; do
+              if [ ! -f "final-assets/$asset" ]; then
+                echo "::error::未在 release-staging 中找到 $asset"
+                exit 1
+              fi
+            done
           fi
 
           # 仅单边更新时，从上一个 Release 自动继承另一边资产，保证 Latest Release 始终开箱即用
@@ -374,8 +385,9 @@ jobs:
             --arg base "$BASE_GAME_TAG" \
             --arg sys "$SYS_SHA" \
             --arg game "$GAME_TAG" \
-            --arg vi "$VI_SHA" \
-            '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch:$vi}' > state/upstream.json
+            --arg vi_tag "$VI_TAG" \
+            --arg vi_asset "$VI_ASSET_ID" \
+            '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch_tag:$vi_tag, vi_patch_asset_id:$vi_asset}' > state/upstream.json
 
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
@@ -400,7 +412,7 @@ jobs:
           ## 上游同步版本
           - **ps-patch-system**：\`$SYS_SHA\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
           - **PS-Game-Patch**：基线 \`$BASE_GAME_TAG\` / 最新 \`$GAME_TAG\`
-          - **VI-Patch (GTA VI PS5)**：\`$VI_SHA\`
+          - **VI-Patch (GTA VI PS5)**：\`$VI_TAG\`
 
           EOF
 
@@ -413,10 +425,9 @@ jobs:
 
             cat <<'EOF'
           ## 按需下载说明
-          - **仅更新 GTA VI (VI-Patch)（日常推荐，免覆盖全库）**：
-            直接下载附件中的 **`PPSA38500.xml`**（免解压单文件）或 **`vi-patch-zh.zip`**，通过 FTP 覆盖上传到主机 `/data/user/patches/xml_prospero/PPSA38500.xml` 即可。
+          - **仅更新 GTA VI (VI-Patch)**：从 **`vi-patch-zh.zip`** 取出 `patches/xml_prospero/PPSA38500.xml`，上传到主机 `/data/user/patches/xml_prospero/`。该文件包含所有收录版本，WebUI 会优先展开与本机游戏匹配的版本。ZIP 中的版本目录和带版本号的 XML 附件可用于单版本安装。
           - **首次安装 / 全量更新所有游戏补丁**：
-            下载并解压 **`patch1-zh.zip`**（已包含历史 `1792785960` 全部游戏 + VI-Patch），将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/`。
+            下载并解压 **`patch1-zh.zip`**，将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/`。全量包与不带版本号的 `PPSA38500.xml` 附件均采用 VI-Patch 支持的最新游戏版本。
           - **汉化版 Payload（仅在 `ps-patch-system` 更新或首次使用时下载）**：
             通过 `elfldr` 向主机 `9021` 端口发送：
             - PS4：`patch-bundle-loader-orbis.elf`（若解压失败改用未压缩版 `patch-bundle-orbis.elf`）

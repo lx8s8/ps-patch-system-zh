@@ -6,9 +6,11 @@
   2. 补齐单引号转义，并为 Note 字段增加字面量 '\\n' 转 '<br>' 换行渲染；
   3. 设置页面语言为 zh-CN 并补充中文字体回退栈；
   4. 汉化 WebUI 文案、PS5 桌面快捷方式名称及系统通知提示。
+  5. 在 WebUI 中识别已安装版本，并支持手动查看其他补丁版本。
 """
 
 from pathlib import Path
+from shutil import copyfile
 import sys
 
 
@@ -41,6 +43,140 @@ def replace_all_exact(path: Path, old: str, new: str, required: bool = False, la
     count = text.count(old)
     path.write_text(text.replace(old, new), encoding="utf-8")
     return count
+
+
+def add_game_version_picker(web_cpp: Path) -> None:
+    header = "installed_game_version.hpp"
+    copyfile(Path(__file__).with_name(header), web_cpp.with_name(header))
+    replace_exact(
+        web_cpp,
+        '#include "../shared/patch-common.h"',
+        f'#include "../shared/patch-common.h"\n#include "{header}"',
+        label="接入本机游戏版本",
+    )
+    replace_exact(
+        web_cpp,
+        """    std::string build_file_page(const fs::path& subdir,
+                                const std::string& fname,
+                                const std::vector<fs::path>& all_dirs) const""",
+        """    std::string build_file_page(const fs::path& subdir,
+                                const std::string& fname,
+                                const std::vector<fs::path>& all_dirs,
+                                const std::string& requested_version) const""",
+        label="详情页版本参数",
+    )
+    replace_exact(
+        web_cpp,
+        '''                            resp = http_resp(200, "text/html; charset=utf-8", build_file_page(subdir, target_fname, dirs));''',
+        '''                            const auto params = parse_qs(qs);
+                            const auto selected = params.find("view_version");
+                            const auto requested = selected == params.end() ? std::string() : selected->second;
+                            resp = http_resp(200, "text/html; charset=utf-8", build_file_page(subdir, target_fname, dirs, requested));''',
+        label="读取手动选择的版本",
+    )
+    replace_exact(
+        web_cpp,
+        """                      ".patch-card{background:var(--surface);border:1px solid var(--border);\"""",
+        """                      ".version-picker{margin-bottom:14px;color:var(--txt-dim)}"
+                      ".version-picker form{display:flex;align-items:center;flex-wrap:wrap;gap:8px}"
+                      ".version-picker select.browser-default{width:auto;height:32px;color:var(--txt);"
+                      "background:var(--surface2);border:1px solid var(--border)}"
+                      ".patch-version>summary.section-header{font-size:14px;color:var(--txt)}"
+                      ".patch-card{background:var(--surface);border:1px solid var(--border);\"""",
+        label="补丁版本分组样式",
+    )
+    replace_exact(
+        web_cpp,
+        r'''        for (const auto& key : order)
+        {
+            const std::string& title = key.first;
+            const std::string& appVer = key.second;
+            const auto& patches = groups.at(key);
+
+            o << "<div class='section-header'>"
+              << he(title.empty() ? "(no title)" : title)
+              << " | <code class='code-font'>" << he(tid) << "</code>";
+            if (!appVer.empty())
+            {
+                o << " | App Ver: <code class='code-font'>" << he(appVer) << "</code>";
+            }
+            o << "</div>\n";''',
+        r'''        std::vector<std::string> versions;
+        for (const auto& key : order)
+        {
+            if (game_version::is_numeric_version(key.second) &&
+                std::find(versions.begin(), versions.end(), key.second) == versions.end())
+            {
+                versions.push_back(key.second);
+            }
+        }
+        const auto installed = versions.empty() ? std::string() : game_version::installed_version(tid);
+        const bool manual = std::find(versions.begin(), versions.end(), requested_version) != versions.end();
+        const auto& selected_version = manual ? requested_version : installed;
+        if (!versions.empty())
+        {
+            o << "<div class='version-picker'><p>本机版本："
+              << he(installed.empty() ? "未知" : installed);
+            if (!installed.empty() && std::find(versions.begin(), versions.end(), installed) == versions.end())
+            {
+                o << "（列表中无对应版本）";
+            }
+            o << "</p><form method='get'><label for='view-version'>查看补丁版本</label>"
+                 "<select class='browser-default' name='view_version' id='view-version'>"
+                 "<option value=''>自动识别</option>";
+            for (const auto& version : versions)
+            {
+                o << "<option value='" << he(version) << "'" << (manual && version == requested_version ? " selected" : "")
+                  << ">" << he(version) << "</option>";
+            }
+            o << "</select><button type='submit' class='btn-small'>查看</button></form></div>\n";
+        }
+        if (!selected_version.empty())
+        {
+            std::stable_partition(order.begin(), order.end(),
+                                  [&](const auto& key) { return key.second == selected_version; });
+        }
+
+        for (const auto& key : order)
+        {
+            const std::string& title = key.first;
+            const std::string& appVer = key.second;
+            const auto& patches = groups.at(key);
+            const bool expanded = versions.empty() || (!selected_version.empty() && appVer == selected_version);
+
+            o << "<details class='patch-version'" << (expanded ? " open" : "") << ">\n"
+              << "<summary class='section-header'>"
+              << he(title.empty() ? "(无标题)" : title)
+              << " | <code class='code-font'>" << he(tid) << "</code>";
+            if (appVer == "mask")
+            {
+                o << " | 模式匹配";
+            }
+            else if (!appVer.empty())
+            {
+                o << " | 游戏版本: <code class='code-font'>" << he(appVer) << "</code>";
+            }
+            o << "</summary>\n";''',
+        label="按本机版本展开补丁",
+    )
+    replace_exact(
+        web_cpp,
+        r'''                o << "</details>\n</div>\n";
+            }
+        }''',
+        r'''                o << "</details>\n</div>\n";
+            }
+            o << "</details>\n";
+        }''',
+        label="结束版本分组",
+    )
+    replace_exact(
+        web_cpp,
+        '''                  << "&amp;ret=/" << he(dirname) << "/" << he(fname) << "'>"''',
+        '''                  << "&amp;ret=/" << he(dirname) << "/" << he(fname)
+                  << (manual ? "?view_version=" + he(requested_version) : "") << "'>"''',
+        label="保留无 JavaScript 模式的手动选择",
+    )
 
 
 def apply_patches(repo_dir: Path) -> None:
@@ -181,6 +317,8 @@ static std::string he_note(const std::string& s)
         label="中文字体回退栈",
     )
 
+    add_game_version_picker(web_cpp)
+
     # 4. WebUI 界面文案汉化
     single_replacements = [
         ('{XML_SYSTEM_PATH, "System"},', '{XML_SYSTEM_PATH, "系统"},', "系统标签"),
@@ -200,8 +338,6 @@ static std::string he_note(const std::string& s)
          'std::string page_title = "PS 补丁管理器 - " + tid;', "详情页标题"),
         ('o << "<p style=\'color:var(--txt-dim)\'>No patches found.</p>\\n";',
          'o << "<p style=\'color:var(--txt-dim)\'>该文件内暂无可用补丁。</p>\\n";', "无补丁提示"),
-        ('o << " | App Ver: <code class=\'code-font\'>" << he(appVer) << "</code>";',
-         'o << " | 游戏版本: <code class=\'code-font\'>" << he(appVer) << "</code>";', "版本号标签"),
         ('o << "<details><summary>Details</summary>\\n";',
          'o << "<details><summary>补丁详情</summary>\\n";', "详情折叠栏"),
         ('o << "<th>Author</th>";', 'o << "<th>作者</th>";', "表头-作者"),

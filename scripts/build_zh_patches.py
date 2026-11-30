@@ -2,18 +2,20 @@
 """
 自动化拉取、合并、增量翻译并重新打包 PS4/PS5 游戏补丁 XML：
   1. 以历史 Release (1792785960) 为底包全量收录，若上游 PS-Game-Patch 有更新 Release 则增量叠加合并；
-  2. 拉取 ZiZc3/VI-Patch 下所有 src/*.xml（如 PPSA38500.xml）并智能合并到 patches/xml_prospero/；
+  2. 拉取 VI-Patch Release 的 XML 附件，独立包收录全部版本，全量包集成最新版；
   3. 仅翻译 <Metadata> 的 Title / Name / Note 三个展示字段，优先复用持久化词典锁死 calc_hash；
   4. 增量翻译使用 LLM_API_URL、LLM_API_KEY 和 LLM_MODEL，仅请求未命中词典的词条；
   5. 严格校验所有 XML 合法性与 <PatchList>/<Line> 字节级零篡改，最终生成 dist/patch1-zh.zip。
 """
 
+from collections import Counter
 from datetime import datetime, timezone
 import http.client
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,20 +28,17 @@ DIST_DIR = ROOT_DIR / "dist"
 
 BASE_GAME_PATCH_TAG = os.environ.get("BASE_GAME_PATCH_TAG", "1792785960")
 LATEST_GAME_PATCH_TAG = os.environ.get("LATEST_GAME_PATCH_TAG", BASE_GAME_PATCH_TAG)
-VI_PATCH_REF = os.environ.get("VI_PATCH_REF", "main")
+VI_PATCH_TAG = os.environ.get("VI_PATCH_TAG", "latest")
+VI_XML_FILENAME = "PPSA38500.xml"
+VI_VERSION_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)+")
 
-GITHUB_TOKEN = os.environ.get("GITHUB_TOKEN", "").strip()
 LLM_API_KEY = os.environ.get("LLM_API_KEY", "").strip()
 LLM_API_URL = os.environ.get("LLM_API_URL", "").strip()
 LLM_MODEL = os.environ.get("LLM_MODEL", "").strip()
 
 
-def http_get(url: str, use_github_auth: bool = False) -> bytes:
-    headers = {"User-Agent": "ps-patch-system-zh-bot/1.0"}
-    if use_github_auth and GITHUB_TOKEN and "api.github.com" in url:
-        headers["Authorization"] = f"Bearer {GITHUB_TOKEN}"
-        headers["Accept"] = "application/vnd.github+json"
-    req = urllib.request.Request(url, headers=headers)
+def http_get(url: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "ps-patch-system-zh-bot/1.0"})
     with urllib.request.urlopen(req, timeout=45) as resp:
         return resp.read()
 
@@ -149,36 +148,6 @@ def patch_list_signature(root: ET.Element) -> list[list[dict[str, str]]]:
     ]
 
 
-def merge_xml_documents(existing_bytes: bytes | None, incoming_bytes: bytes) -> bytes:
-    """当多个源包含相同 TitleID 时，按 Metadata 键智能合并，避免覆盖丢失已有补丁。"""
-    if existing_bytes is None:
-        return incoming_bytes
-
-    root_a = ET.fromstring(existing_bytes)
-    root_b = ET.fromstring(incoming_bytes)
-
-    def meta_key(m: ET.Element) -> tuple[str, str, str, str]:
-        return (
-            m.attrib.get("Title", ""),
-            m.attrib.get("Name", ""),
-            m.attrib.get("AppVer", ""),
-            m.attrib.get("AppElf", ""),
-        )
-
-    existing_map = {meta_key(m): m for m in root_a.findall("Metadata")}
-    for m in root_b.findall("Metadata"):
-        k = meta_key(m)
-        if k in existing_map:
-            # 上游同名同版本条目优先更新为最新版本
-            idx = list(root_a).index(existing_map[k])
-            root_a.remove(existing_map[k])
-            root_a.insert(idx, m)
-        else:
-            root_a.append(m)
-
-    return ET.tostring(root_a, encoding="utf-8", xml_declaration=True)
-
-
 def load_zip_into_map(zip_url: str, files: dict[str, bytes]) -> int:
     print(f"[INFO] 拉取补丁包: {zip_url}")
     raw = http_get(zip_url)
@@ -194,39 +163,43 @@ def load_zip_into_map(zip_url: str, files: dict[str, bytes]) -> int:
     return count
 
 
-def merge_vi_patch(files: dict[str, bytes]) -> list[str]:
-    """拉取 ZiZc3/VI-Patch 下全部 XML（目前为 src/PPSA38500.xml）并并入对应平台目录。"""
-    tree_url = f"https://api.github.com/repos/ZiZc3/VI-Patch/git/trees/{VI_PATCH_REF}?recursive=1"
-    print(f"[INFO] 检查 ZiZc3/VI-Patch ({VI_PATCH_REF}) 中的 XML 补丁...")
-    tree_data = json.loads(http_get(tree_url, use_github_auth=True).decode("utf-8"))
-    added: list[str] = []
+def load_vi_patches() -> dict[str, bytes]:
+    """从 Release 附件读取每个游戏版本对应的 XML。"""
+    release_path = (
+        "latest/download"
+        if VI_PATCH_TAG == "latest"
+        else f"download/{urllib.parse.quote(VI_PATCH_TAG, safe='')}"
+    )
+    url = f"https://github.com/ZiZc3/VI-Patch/releases/{release_path}/PPSA38500-XML.zip"
+    print(f"[INFO] 拉取 VI-Patch XML 附件: {url}")
+    patches: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(http_get(url))) as archive:
+        for entry in archive.infolist():
+            path = PurePosixPath(entry.filename)
+            if entry.is_dir() or path.name.casefold() != VI_XML_FILENAME.casefold():
+                continue
 
-    for node in tree_data.get("tree", []):
-        path = node.get("path", "")
-        if not path.endswith(".xml"):
-            continue
-        raw_url = f"https://raw.githubusercontent.com/ZiZc3/VI-Patch/{VI_PATCH_REF}/{path}"
-        xml_bytes = http_get(raw_url)
-        root = ET.fromstring(xml_bytes)
-        ids = [(x.text or "").strip() for x in root.findall("TitleID/ID") if (x.text or "").strip()]
-        if not ids:
-            stem = Path(path).stem
-            if stem.startswith(("PPSA", "CUSA")):
-                ids = [stem]
+            content = archive.read(entry)
+            root = ET.fromstring(content)
+            title_ids = {(node.text or "").strip() for node in root.findall("TitleID/ID")}
+            if title_ids != {"PPSA38500"}:
+                raise ValueError(f"VI-Patch XML 的 TitleID 无效: {path}")
+            versions = {meta.get("AppVer", "") for meta in root.findall("Metadata")}
+            if len(versions) != 1:
+                raise ValueError(f"VI-Patch XML 必须只包含一个游戏版本: {path}")
+            version = versions.pop()
+            if not VI_VERSION_PATTERN.fullmatch(version):
+                raise ValueError(f"VI-Patch XML 缺少有效的游戏版本: {path}")
+            folder = path.parent.name
+            if VI_VERSION_PATTERN.fullmatch(folder) and folder != version:
+                raise ValueError(f"VI-Patch 目录与 AppVer 不一致: {path}")
+            if version in patches:
+                raise ValueError(f"VI-Patch 附件包含重复的游戏版本: {version}")
+            patches[version] = content
 
-        for tid in ids:
-            if tid.startswith("PPSA"):
-                target = f"patches/xml_prospero/{tid}.xml"
-                files[target] = merge_xml_documents(files.get(target), xml_bytes)
-                added.append(target)
-            elif tid.startswith("CUSA"):
-                for folder in ("patches/xml", "patches/xml_orbis"):
-                    target = f"{folder}/{tid}.xml"
-                    files[target] = merge_xml_documents(files.get(target), xml_bytes)
-                    added.append(target)
-
-    print(f"[INFO] VI-Patch 合并完成，共写入目标路径: {added}")
-    return added
+    if not patches:
+        raise ValueError(f"VI-Patch 附件中没有 {VI_XML_FILENAME}")
+    return patches
 
 
 def main() -> None:
@@ -249,8 +222,16 @@ def main() -> None:
         latest_url = f"https://github.com/illusionyy/PS-Game-Patch/releases/download/{LATEST_GAME_PATCH_TAG}/patch1.zip"
         load_zip_into_map(latest_url, files)
 
-    # 3. 追加合并 ZiZc3/VI-Patch XML
-    vi_added = merge_vi_patch(files)
+    # 3. 保留独立包的全部版本。历史底包中的同名 GTA VI XML 由新版替换。
+    vi_patches = load_vi_patches()
+    vi_versions = sorted(vi_patches, key=lambda version: tuple(map(int, version.split("."))))
+    latest_vi_version = vi_versions[-1]
+    vi_files = {f"{version}/{VI_XML_FILENAME}": vi_patches[version] for version in vi_versions}
+    files = {
+        path: content
+        for path, content in files.items()
+        if PurePosixPath(path).name.casefold() != VI_XML_FILENAME.casefold()
+    }
 
     # 4. 读取持久化词典，扫描全部唯一待翻译文本
     glossary = load_json(TRANS_DIR / "glossary.json")
@@ -263,7 +244,7 @@ def main() -> None:
     missing_notes: set[str] = set()
     parsed_xmls: dict[str, tuple[ET.Element, list[list[dict[str, str]]]]] = {}
 
-    for path, content in files.items():
+    for path, content in {**files, **vi_files}.items():
         if not path.endswith(".xml"):
             continue
         root = ET.fromstring(content)
@@ -292,7 +273,6 @@ def main() -> None:
         save_json(TRANS_DIR / "notes.json", notes_map)
 
     # 6. 应用译文并做结构与字节码完整性断言校验
-    dir_counts: dict[str, int] = {}
     for path, (root, orig_sig) in parsed_xmls.items():
         for meta in root.findall("Metadata"):
             if (t := meta.attrib.get("Title", "")) and t in titles_map:
@@ -309,10 +289,17 @@ def main() -> None:
         serialized = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
         # 二次解析校验，保证输出 XML 100% 合法可被 pugixml / mxml 读取
         ET.fromstring(serialized)
-        files[path] = serialized
+        if path in vi_files:
+            vi_files[path] = serialized
+        else:
+            files[path] = serialized
 
-        parent = path.rsplit("/", 1)[0] if "/" in path else "."
-        dir_counts[parent] = dir_counts.get(parent, 0) + 1
+    latest_vi_xml = vi_files[f"{latest_vi_version}/{VI_XML_FILENAME}"]
+    vi_install_path = f"patches/xml_prospero/{VI_XML_FILENAME}"
+    files[vi_install_path] = latest_vi_xml
+    dir_counts = Counter(
+        PurePosixPath(path).parent.as_posix() for path in files if path.endswith(".xml")
+    )
 
     # 7. 更新版本元数据文件
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
@@ -320,7 +307,8 @@ def main() -> None:
         f"PS Patch System 中文整合补丁包\n"
         f"构建时间: {now_str}\n"
         f"PS-Game-Patch 基线/最新: {BASE_GAME_PATCH_TAG} / {LATEST_GAME_PATCH_TAG}\n"
-        f"VI-Patch 引用: {VI_PATCH_REF}\n"
+        f"VI-Patch Release: {VI_PATCH_TAG}\n"
+        f"GTA VI 全量包版本: {latest_vi_version}\n"
     ).encode("utf-8")
     for meta_file in (
         "patches/build.txt",
@@ -344,24 +332,30 @@ def main() -> None:
     for old_f in vi_xml_dir.glob("*.xml"):
         old_f.unlink()
 
+    # 同一 Title ID 的所有版本合在独立包的标准安装路径中，原版按 AppVer 读取。
+    version_documents = iter(vi_files.values())
+    combined_vi = ET.fromstring(next(version_documents))
+    for content in version_documents:
+        combined_vi.extend(ET.fromstring(content).findall("Metadata"))
+    ET.indent(combined_vi, space="  ")
+    combined_vi_xml = ET.tostring(combined_vi, encoding="utf-8", xml_declaration=True) + b"\n"
+
     vi_zip = DIST_DIR / "vi-patch-zh.zip"
-    vi_unique_paths = sorted(set(vi_added))
-    vi_filenames: list[str] = []
     with zipfile.ZipFile(vi_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as vz:
-        for path in vi_unique_paths:
-            if path in files:
-                vz.writestr(path, files[path])
-                fname = Path(path).name
-                if fname not in vi_filenames:
-                    (vi_xml_dir / fname).write_bytes(files[path])
-                    vi_filenames.append(fname)
-        vz.writestr("patches/xml_prospero/vi-patch-build.txt", ver_msg)
+        vz.writestr(vi_install_path, combined_vi_xml)
+        for path, content in vi_files.items():
+            vz.writestr(path, content)
+            version = PurePosixPath(path).parent.name
+            (vi_xml_dir / f"PPSA38500-{version}.xml").write_bytes(content)
+        vz.writestr("vi-patch-build.txt", ver_msg)
+    (vi_xml_dir / VI_XML_FILENAME).write_bytes(latest_vi_xml)
 
     summary = (
         f"- 构建时间：`{now_str}`\n"
-        f"- 收录 XML 总数：**{len(parsed_xmls)}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
+        f"- 全量包 XML 总数：**{sum(dir_counts.values())}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
         f"`xml_prospero`: {dir_counts.get('patches/xml_prospero', 0)}，`xml`: {dir_counts.get('patches/xml', 0)}）\n"
-        f"- VI-Patch 独立中文文件：`{', '.join(vi_filenames) if vi_filenames else '无'}`（同步打包为 `vi-patch-zh.zip` 并已合并进 `patch1-zh.zip`）\n"
+        f"- VI-Patch 独立包包含版本：`{', '.join(vi_versions)}`，可安装 `{vi_install_path}` 同时载入这些版本\n"
+        f"- 全量包及 `{VI_XML_FILENAME}` 采用 GTA VI 版本：`{latest_vi_version}`\n"
         f"- 本次自动翻译成功：Title={len(new_t)}，Name={len(new_n)}，Note={len(new_nt)}\n"
         f"- 保留原文的待翻译词条：Title={len(missing_titles) - len(new_t)}，"
         f"Name={len(missing_names) - len(new_n)}，Note={len(missing_notes) - len(new_nt)}\n"
