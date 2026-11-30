@@ -1,0 +1,383 @@
+name: 监控上游、汉化编译与打包发布
+
+# 安全说明（Public 仓库防 Secret 泄露）：
+# 仅响应定时巡检、手动触发以及本仓库 main 分支推送，绝不监听 pull_request / pull_request_target，
+# 外部 Fork 提交 PR 无法触发工作流，也无法读取任何 Secrets 或 GITHUB_TOKEN。
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "patches/**"
+      - "scripts/**"
+      - "translations/**"
+      - ".github/workflows/sync-and-release.yml"
+  workflow_dispatch:
+    inputs:
+      force_payload:
+        description: "强制重新编译汉化版 PS4/PS5 ELF Payload"
+        type: boolean
+        default: false
+      force_xml:
+        description: "强制重新翻译并打包 patch1-zh.zip"
+        type: boolean
+        default: false
+
+concurrency:
+  group: sync-and-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  models: read
+
+jobs:
+  check-upstream:
+    name: 检查上游更新
+    runs-on: ubuntu-latest
+    outputs:
+      sys_changed: ${{ steps.check.outputs.sys_changed }}
+      xml_changed: ${{ steps.check.outputs.xml_changed }}
+      sys_sha: ${{ steps.check.outputs.sys_sha }}
+      game_tag: ${{ steps.check.outputs.game_tag }}
+      base_game_tag: ${{ steps.check.outputs.base_game_tag }}
+      vi_sha: ${{ steps.check.outputs.vi_sha }}
+    steps:
+      - name: Checkout 本仓库
+        uses: actions/checkout@v4
+
+      - name: 对比三个上游最新提交与 Release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          SYS_SHA=$(gh api repos/illusionyy/ps-patch-system/commits/main --jq .sha)
+          GAME_TAG=$(gh api repos/illusionyy/PS-Game-Patch/releases/latest --jq .tag_name)
+          VI_SHA=$(gh api repos/ZiZc3/VI-Patch/commits/main --jq .sha)
+
+          BASE_GAME_TAG=$(jq -r '.base_game_patch_tag // "1792785960"' state/upstream.json 2>/dev/null || echo "1792785960")
+          OLD_SYS=$(jq -r '.ps_patch_system // ""' state/upstream.json 2>/dev/null || echo "")
+          OLD_GAME=$(jq -r '.ps_game_patch_tag // ""' state/upstream.json 2>/dev/null || echo "")
+          OLD_VI=$(jq -r '.vi_patch // ""' state/upstream.json 2>/dev/null || echo "")
+
+          SYS_CHANGED=false
+          XML_CHANGED=false
+
+          if [ "${{ inputs.force_payload }}" = "true" ] || [ "$SYS_SHA" != "$OLD_SYS" ]; then
+            SYS_CHANGED=true
+          fi
+          if [ "${{ inputs.force_xml }}" = "true" ] || [ "$GAME_TAG" != "$OLD_GAME" ] || [ "$VI_SHA" != "$OLD_VI" ]; then
+            XML_CHANGED=true
+          fi
+
+          # 如果是本地 push 修改了补丁脚本、打包脚本或词典，精准触发对应任务
+          if [ "${{ github.event_name }}" = "push" ]; then
+            CHANGED_FILES=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
+            if echo "$CHANGED_FILES" | grep -qE '^(patches/|\.github/workflows/)'; then
+              SYS_CHANGED=true
+            fi
+            if echo "$CHANGED_FILES" | grep -qE '^(scripts/|translations/|\.github/workflows/)'; then
+              XML_CHANGED=true
+            fi
+          fi
+
+          echo "ps-patch-system: $OLD_SYS -> $SYS_SHA (rebuild=$SYS_CHANGED)"
+          echo "PS-Game-Patch:   $OLD_GAME -> $GAME_TAG (base=$BASE_GAME_TAG)"
+          echo "VI-Patch:        $OLD_VI -> $VI_SHA (rebuild_xml=$XML_CHANGED)"
+
+          {
+            echo "sys_changed=$SYS_CHANGED"
+            echo "xml_changed=$XML_CHANGED"
+            echo "sys_sha=$SYS_SHA"
+            echo "game_tag=$GAME_TAG"
+            echo "base_game_tag=$BASE_GAME_TAG"
+            echo "vi_sha=$VI_SHA"
+          } >> "$GITHUB_OUTPUT"
+
+  build-payload:
+    name: 编译汉化版 PS4/PS5 Payload
+    needs: check-upstream
+    if: needs.check-upstream.outputs.sys_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: 打印构建工具版本
+        run: |
+          clang -v
+          cmake --version
+
+      - name: 设置 PS4/PS5 SDK 环境变量
+        run: |
+          echo "PS4_PAYLOAD_SDK=${{ runner.tool_cache }}/opt/ps4-payload-sdk" >> "$GITHUB_ENV"
+          echo "PS5_PAYLOAD_SDK=${{ runner.tool_cache }}/opt/ps5-payload-sdk" >> "$GITHUB_ENV"
+
+      - name: 安装 PS4 SDK
+        run: |
+          p="${{ env.PS4_PAYLOAD_SDK }}"
+          mkdir -p "$p"
+          curl -sL https://github.com/ps4-payload-dev/pacbrew/releases/latest/download/ps4-payload-dev.tar.gz | tar xz -C "$(realpath "$p/../../")"
+
+      - name: 安装 PS5 SDK
+        run: |
+          p="${{ env.PS5_PAYLOAD_SDK }}"
+          mkdir -p "$p"
+          curl -sL https://github.com/ps5-payload-dev/pacbrew-repo/releases/latest/download/ps5-payload-dev.tar.gz | tar xz -C "$(realpath "$p/../../")"
+
+      - name: 拉取最新 PS4 SDK 源码
+        uses: actions/checkout@v4
+        with:
+          repository: ps4-payload-dev/sdk
+          path: sdk_ps4
+
+      - name: 更新安装 PS4 SDK
+        working-directory: sdk_ps4
+        run: make "DESTDIR=${{ env.PS4_PAYLOAD_SDK }}" clean install -j "$(nproc)"
+
+      - name: 拉取最新 PS5 SDK 源码
+        uses: actions/checkout@v4
+        with:
+          repository: ps5-payload-dev/sdk
+          path: sdk_ps5
+
+      - name: 更新安装 PS5 SDK
+        working-directory: sdk_ps5
+        run: make "DESTDIR=${{ env.PS5_PAYLOAD_SDK }}" clean install -j "$(nproc)"
+
+      - name: Checkout 本仓库（补丁脚本）
+        uses: actions/checkout@v4
+        with:
+          path: self
+
+      - name: Checkout 上游 ps-patch-system
+        uses: actions/checkout@v4
+        with:
+          repository: illusionyy/ps-patch-system
+          ref: ${{ needs.check-upstream.outputs.sys_sha }}
+          lfs: true
+          submodules: recursive
+          path: upstream
+
+      - name: 应用 UTF-8 修复与中文汉化补丁
+        run: python3 self/patches/patch_system_zh.py upstream
+
+      - name: 修正 /usr/local 权限
+        run: sudo chown "$USER:$USER" /usr/local/lib /usr/local/include
+
+      - name: 缓存 Keystone
+        id: cache-keystone
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/libkeystone*
+            /usr/local/include/keystone
+          key: keystone-${{ runner.os }}-v1
+
+      - name: 缓存 Zydis
+        id: cache-zydis
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/libZydis*
+            /usr/local/lib/libZycore*
+            /usr/local/include/Zydis
+            /usr/local/include/Zycore
+          key: zydis-${{ runner.os }}-v1
+
+      - name: 构建 Keystone 与 Zydis（未命中缓存时）
+        working-directory: upstream/host
+        if: steps.cache-keystone.outputs.cache-hit != 'true' || steps.cache-zydis.outputs.cache-hit != 'true'
+        run: |
+          o="$PWD"
+          b="build"
+          if [ "${{ steps.cache-keystone.outputs.cache-hit }}" != "true" ]; then
+            cd "$o"
+            git clone https://github.com/imheresamir/keystone --depth 1
+            cd "$o/keystone"
+            cmake -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DLLVM_TARGETS_TO_BUILD="X86" -B "$b"
+            cmake --build "$b" -j "$(nproc)"
+            sudo make -C "$b" install
+          fi
+          if [ "${{ steps.cache-zydis.outputs.cache-hit }}" != "true" ]; then
+            cd "$o"
+            git clone https://github.com/zyantific/zydis.git --depth 1 --recursive
+            cd "$o/zydis"
+            cmake -B "$b"
+            cmake --build "$b" -j "$(nproc)"
+            sudo make -C "$b" install
+            cd "$o/zydis/dependencies/zycore"
+            cmake -B "$b"
+            cmake --build "$b" -j "$(nproc)"
+            sudo make -C "$b" install
+          fi
+
+      - name: 构建 Shellcode
+        working-directory: upstream
+        run: bash host/shellcode_build.sh
+
+      - name: 编译 PS4 Payloads
+        working-directory: upstream
+        run: |
+          b="$PWD/build_ps4"
+          "$PS4_PAYLOAD_SDK/bin/orbis-cmake" -B "$b" -DCMAKE_VERBOSE_MAKEFILE=OFF --fresh
+          "$PS4_PAYLOAD_SDK/bin/orbis-cmake" --build "$b" -j "$(nproc)"
+
+      - name: 编译 PS5 Payloads
+        working-directory: upstream
+        run: |
+          b="$PWD/build_ps5"
+          "$PS5_PAYLOAD_SDK/bin/prospero-cmake" -B "$b" -DCMAKE_VERBOSE_MAKEFILE=OFF --fresh
+          "$PS5_PAYLOAD_SDK/bin/prospero-cmake" --build "$b" -j "$(nproc)"
+
+      - name: 上传汉化版 ELF 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: zh-payloads
+          path: |
+            upstream/build_ps4/patch-bundle/patch-bundle-orbis.elf
+            upstream/build_ps5/patch-bundle/patch-bundle-prospero.elf
+            upstream/build_ps4/patch-bundle-loader/patch-bundle-loader-orbis.elf
+            upstream/build_ps5/patch-bundle-loader/patch-bundle-loader-prospero.elf
+
+  build-xml-pack:
+    name: 翻译并打包中文 XML 补丁库
+    needs: check-upstream
+    if: needs.check-upstream.outputs.xml_changed == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout 本仓库
+        uses: actions/checkout@v4
+
+      - name: 合并历史补丁 + VI-Patch 并执行增量中文翻译
+        env:
+          BASE_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
+          LATEST_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.game_tag }}
+          VI_PATCH_REF: ${{ needs.check-upstream.outputs.vi_sha }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LLM_API_URL: ${{ secrets.LLM_API_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: python3 scripts/build_zh_patches.py
+
+      - name: 上传中文补丁包与摘要
+        uses: actions/upload-artifact@v4
+        with:
+          name: zh-xml-pack
+          path: |
+            dist/patch1-zh.zip
+            dist/xml_summary.txt
+            translations/*.json
+
+  publish-release:
+    name: 回写状态并发布 Release
+    needs: [check-upstream, build-payload, build-xml-pack]
+    if: |
+      always() &&
+      (needs.build-payload.result == 'success' || needs.build-xml-pack.result == 'success') &&
+      needs.build-payload.result != 'failure' &&
+      needs.build-xml-pack.result != 'failure'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout 本仓库
+        uses: actions/checkout@v4
+
+      - name: 下载本次构建产物
+        uses: actions/download-artifact@v4
+        with:
+          path: release-staging
+
+      - name: 汇总全家桶资产（未变更产物自动从上一个 Release 继承）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p final-assets
+
+          # 收集本次新编的 ELF
+          find release-staging -name '*.elf' -exec cp {} final-assets/ \;
+
+          # 收集本次新打的 XML 包与词典更新
+          if [ -f release-staging/zh-xml-pack/patch1-zh.zip ]; then
+            cp release-staging/zh-xml-pack/patch1-zh.zip final-assets/
+          fi
+          if [ -f release-staging/zh-xml-pack/xml_summary.txt ]; then
+            cp release-staging/zh-xml-pack/xml_summary.txt ./xml_summary.txt
+          fi
+          if [ -d release-staging/zh-xml-pack ]; then
+            for f in release-staging/zh-xml-pack/*.json; do
+              [ -f "$f" ] && cp "$f" translations/
+            done
+          fi
+
+          # 仅单边更新时，从上一个 Release 自动继承另一边资产，保证 Latest Release 始终开箱即用
+          if [ "${{ needs.build-payload.result }}" != "success" ]; then
+            gh release download --pattern '*.elf' -D final-assets || echo "[INFO] 暂无历史 ELF 可继承"
+          fi
+          if [ "${{ needs.build-xml-pack.result }}" != "success" ]; then
+            gh release download --pattern 'patch1-zh.zip' -D final-assets || echo "[INFO] 暂无历史 XML 包可继承"
+          fi
+
+          ls -lh final-assets/
+          (cd final-assets && sha256sum * > SHA256SUMS.txt)
+
+      - name: 回写最新上游状态与翻译词典
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          jq -n \
+            --arg base "${{ needs.check-upstream.outputs.base_game_tag }}" \
+            --arg sys "${{ needs.check-upstream.outputs.sys_sha }}" \
+            --arg game "${{ needs.check-upstream.outputs.game_tag }}" \
+            --arg vi "${{ needs.check-upstream.outputs.vi_sha }}" \
+            '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch:$vi}' > state/upstream.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/upstream.json translations/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 同步上游版本并锁定新增中文词典 [skip ci]"
+            git push
+          fi
+
+      - name: 发布 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="zh-$(date -u +%Y%m%d-%H%M%S)"
+          NOTES_FILE="release_notes.md"
+          cat > "$NOTES_FILE" <<EOF
+          # PS Patch System 中文整合版（$TAG）
+
+          ## 上游同步版本
+          - **ps-patch-system**：\`${{ needs.check-upstream.outputs.sys_sha }}\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
+          - **PS-Game-Patch**：基线 \`${{ needs.check-upstream.outputs.base_game_tag }}\` / 最新 \`${{ needs.check-upstream.outputs.game_tag }}\`
+          - **VI-Patch (GTA VI PS5)**：\`${{ needs.check-upstream.outputs.vi_sha }}\`
+
+          EOF
+
+          if [ -f xml_summary.txt ]; then
+            echo "## 补丁包统计" >> "$NOTES_FILE"
+            cat xml_summary.txt >> "$NOTES_FILE"
+            echo "" >> "$NOTES_FILE"
+          fi
+
+          cat >> "$NOTES_FILE" <<'EOF'
+          ## 使用说明
+          1. 解压 `patch1-zh.zip`，将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/` 目录。
+          2. 通过 `elfldr` 向主机 `9021` 端口发送对应平台的汉化版 Payload：
+             - PS4：`patch-bundle-loader-orbis.elf`（若解压失败改用未压缩版 `patch-bundle-orbis.elf`）
+             - PS5：`patch-bundle-loader-prospero.elf`（若解压失败改用未压缩版 `patch-bundle-prospero.elf`）
+          3. 访问主机 `http://<主机IP>:23900` 开启所需补丁；GTA6 的 40/60 FPS 补丁请同时在“设置”中开启**强制开启 120Hz 输出**。
+
+          ## 文件校验（SHA256）
+          ```text
+          EOF
+          cat final-assets/SHA256SUMS.txt >> "$NOTES_FILE"
+          echo '```' >> "$NOTES_FILE"
+
+          gh release create "$TAG" final-assets/* \
+            --title "PS Patch System 中文整合版 $TAG" \
+            --notes-file "$NOTES_FILE"

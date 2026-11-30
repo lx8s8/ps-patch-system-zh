@@ -1,0 +1,9 @@
+dist/
+upstream/
+sdk_ps4/
+sdk_ps5/
+build_ps4/
+build_ps5/
+__pycache__/
+*.pyc
+.DS_Store
