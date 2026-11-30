@@ -1,4 +1,5 @@
 {
+  "60 fps at 60 hz or 120 fps at 120 hz forced on in PS Patch System settings. Use only one FPS setting.": "在 PS 补丁系统设置中强制开启 60 Hz 下的 60 fps 或 120 Hz 下的 120 fps。请仅使用一种 FPS 设置。",
   "60FPS will run as is. Only 30FPS Modes are affected.": "60 FPS 模式保持不变，仅影响 30 FPS 模式。",
   "720p for Base, 1080p for Pro.": "PS4 基础版为 720p，PS4 Pro 为 1080p。",
   "A port of ThirteenAG patch. https://github.com/ThirteenAG/AlienIsolation.SkipSaveConfirmationDialog": "移植自 ThirteenAG 补丁：https://github.com/ThirteenAG/AlienIsolation.SkipSaveConfirmationDialog",
@@ -45,6 +46,7 @@
   "For update version, patch version 2 fixes stuttering.": "适用于升级版本；补丁 v2 修复了卡顿问题。",
   "For update version, skips long intro video and first time language selection screen.": "适用于升级版本；跳过冗长开场视频与首次启动语言选择界面。",
   "Forces the game to run at 30FPS.\\nLeave patch disabled if unlocked framerate is desired.": "强制游戏以 30 FPS 运行。\\n若希望解锁帧率，请保持此补丁关闭。",
+  "Fully disables motion blur. The in-game setting only lowers it, this removes it completely.": "完全禁用动态模糊。游戏内设置只能降低动态模糊，本补丁则彻底移除。",
   "GPU Limited, for use with PS5.": "受 GPU 性能限制，建议在 PS5 上使用。",
   "Game can now be run at any FPS without slow down or speedups, although logics are still borked.": "游戏现可在任意帧率下运行而不会变慢或加速，但部分底层逻辑仍可能异常。",
   "Get the true ending without internet access.": "无需联网即可触发并获得真结局 E。",
