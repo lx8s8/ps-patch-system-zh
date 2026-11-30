@@ -76,8 +76,8 @@ jobs:
 
           # 如果是本地 push 修改了补丁脚本、打包脚本或词典，精准触发对应任务
           if [ "${{ github.event_name }}" = "push" ]; then
-            CHANGED_FILES=$(git diff-tree --no-commit-id --name-only -r HEAD || true)
-            if echo "$CHANGED_FILES" | grep -qE '^(patches/|\.github/workflows/)'; then
+            CHANGED_FILES=$(git diff-tree --root --no-commit-id --name-only -r HEAD || true)
+            if echo "$CHANGED_FILES" | grep -qE '^patches/'; then
               SYS_CHANGED=true
             fi
             if echo "$CHANGED_FILES" | grep -qE '^(scripts/|translations/|\.github/workflows/)'; then
@@ -296,19 +296,18 @@ jobs:
           mkdir -p final-assets
 
           # 收集本次新编的 ELF
-          find release-staging -name '*.elf' -exec cp {} final-assets/ \;
+          find release-staging -type f -name '*.elf' -exec cp {} final-assets/ \;
 
-          # 收集本次新打的 XML 包与词典更新
-          if [ -f release-staging/zh-xml-pack/patch1-zh.zip ]; then
-            cp release-staging/zh-xml-pack/patch1-zh.zip final-assets/
-          fi
-          if [ -f release-staging/zh-xml-pack/xml_summary.txt ]; then
-            cp release-staging/zh-xml-pack/xml_summary.txt ./xml_summary.txt
-          fi
-          if [ -d release-staging/zh-xml-pack ]; then
-            for f in release-staging/zh-xml-pack/*.json; do
-              [ -f "$f" ] && cp "$f" translations/
-            done
+          # 收集本次新打的 XML 包、摘要与词典更新（兼容 upload-artifact 保留子目录结构）
+          find release-staging -type f -name 'patch1-zh.zip' -exec cp {} final-assets/ \;
+          find release-staging -type f -name 'xml_summary.txt' -exec cp {} ./xml_summary.txt \;
+          find release-staging -type f -name '*.json' -exec cp {} translations/ \;
+
+          # 防呆断言：本次构建成功但未收集到产物则直接中断
+          if [ "${{ needs.build-xml-pack.result }}" = "success" ] && [ ! -f final-assets/patch1-zh.zip ]; then
+            echo "::error::未在 release-staging 中找到 patch1-zh.zip"
+            find release-staging -maxdepth 4 -ls
+            exit 1
           fi
 
           # 仅单边更新时，从上一个 Release 自动继承另一边资产，保证 Latest Release 始终开箱即用
