@@ -13,6 +13,16 @@
 3. **补丁开关 Hash 永不漂移**：通过 `translations/*.json` 持久化词典锁定译文，上游更新时仅对新增词条增量翻译，确保主机 `!_settings.xml` 中的已启用开关不会因重新翻译而失效。
 4. **严格零篡改校验**：翻译流程仅修改 `<Metadata>` 的 `Title`、`Name`、`Note` 属性，并通过脚本断言全部 `<PatchList>/<Line>` 地址与字节码 100% 一致。
 
+## 快捷下载（永久最新直链）
+
+| 下载项 | 适用场景 | 永久最新直链 |
+| :--- | :--- | :--- |
+| **`PPSA38500.xml`** | **仅更新 GTA VI (VI-Patch)（日常推荐，免解压）**，直接覆盖到 `/data/user/patches/xml_prospero/` | [下载最新 PPSA38500.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/PPSA38500.xml) |
+| **`vi-patch-zh.zip`** | 仅更新 VI-Patch 独立压缩包（保留 `patches/xml_prospero/` 目录结构） | [下载最新 vi-patch-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/vi-patch-zh.zip) |
+| **`patch1-zh.zip`** | **首次安装 / 全量补丁库**（含历史 `1792785960` 全部游戏 + VI-Patch，共 786+ XML） | [下载最新 patch1-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch1-zh.zip) |
+| **PS5 汉化 Payload** | PS5 注入用（压缩加载版 / 未压缩备用） | [loader-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-prospero.elf) / [bundle-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-prospero.elf) |
+| **PS4 汉化 Payload** | PS4 注入用（压缩加载版 / 未压缩备用） | [loader-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-orbis.elf) / [bundle-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-orbis.elf) |
+
 ## 使用方法
 
 前往本仓库的 **[Releases](../../releases/latest)** 下载最新版本全家桶：

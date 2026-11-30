@@ -44,9 +44,12 @@ jobs:
       game_tag: ${{ steps.check.outputs.game_tag }}
       base_game_tag: ${{ steps.check.outputs.base_game_tag }}
       vi_sha: ${{ steps.check.outputs.vi_sha }}
+      change_label: ${{ steps.check.outputs.change_label }}
     steps:
       - name: Checkout 本仓库
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       - name: 对比三个上游最新提交与 Release
         id: check
@@ -66,28 +69,52 @@ jobs:
 
           SYS_CHANGED=false
           XML_CHANGED=false
+          REASONS=()
 
           if [ "${{ inputs.force_payload }}" = "true" ] || [ "$SYS_SHA" != "$OLD_SYS" ]; then
             SYS_CHANGED=true
+            REASONS+=("Payload")
           fi
-          if [ "${{ inputs.force_xml }}" = "true" ] || [ "$GAME_TAG" != "$OLD_GAME" ] || [ "$VI_SHA" != "$OLD_VI" ]; then
+          if [ "$GAME_TAG" != "$OLD_GAME" ]; then
             XML_CHANGED=true
+            REASONS+=("PS-Game-Patch")
+          fi
+          if [ "$VI_SHA" != "$OLD_VI" ]; then
+            XML_CHANGED=true
+            REASONS+=("VI-Patch")
+          fi
+          if [ "${{ inputs.force_xml }}" = "true" ]; then
+            XML_CHANGED=true
+            REASONS+=("补丁包重建")
           fi
 
           # 如果是本地 push 修改了补丁脚本、打包脚本或词典，精准触发对应任务
           if [ "${{ github.event_name }}" = "push" ]; then
-            CHANGED_FILES=$(git diff-tree --root --no-commit-id --name-only -r HEAD || true)
+            if git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              CHANGED_FILES=$(git diff --name-only HEAD~1 HEAD || true)
+            else
+              CHANGED_FILES=$(git diff-tree --root --no-commit-id --name-only -r HEAD || true)
+            fi
             if echo "$CHANGED_FILES" | grep -qE '^patches/'; then
               SYS_CHANGED=true
+              REASONS+=("汉化源码补丁")
             fi
             if echo "$CHANGED_FILES" | grep -qE '^(scripts/|translations/|\.github/workflows/)'; then
               XML_CHANGED=true
+              REASONS+=("翻译与打包更新")
             fi
+          fi
+
+          if [ ${#REASONS[@]} -eq 0 ]; then
+            CHANGE_LABEL="常规同步"
+          else
+            CHANGE_LABEL=$(printf '%s\n' "${REASONS[@]}" | paste -sd '+' - | sed 's/+/ + /g')
           fi
 
           echo "ps-patch-system: $OLD_SYS -> $SYS_SHA (rebuild=$SYS_CHANGED)"
           echo "PS-Game-Patch:   $OLD_GAME -> $GAME_TAG (base=$BASE_GAME_TAG)"
           echo "VI-Patch:        $OLD_VI -> $VI_SHA (rebuild_xml=$XML_CHANGED)"
+          echo "change_label:    $CHANGE_LABEL"
 
           {
             echo "sys_changed=$SYS_CHANGED"
@@ -96,6 +123,7 @@ jobs:
             echo "game_tag=$GAME_TAG"
             echo "base_game_tag=$BASE_GAME_TAG"
             echo "vi_sha=$VI_SHA"
+            echo "change_label=$CHANGE_LABEL"
           } >> "$GITHUB_OUTPUT"
 
   build-payload:
@@ -267,6 +295,8 @@ jobs:
           name: zh-xml-pack
           path: |
             dist/patch1-zh.zip
+            dist/vi-patch-zh.zip
+            dist/vi-patch-xml/*.xml
             dist/xml_summary.txt
             translations/*.json
 
@@ -298,14 +328,16 @@ jobs:
           # 收集本次新编的 ELF
           find release-staging -type f -name '*.elf' -exec cp {} final-assets/ \;
 
-          # 收集本次新打的 XML 包、摘要与词典更新（兼容 upload-artifact 保留子目录结构）
+          # 收集本次新打的全量 XML 包、VI-Patch 独立包与裸 XML、摘要及词典更新
           find release-staging -type f -name 'patch1-zh.zip' -exec cp {} final-assets/ \;
+          find release-staging -type f -name 'vi-patch-zh.zip' -exec cp {} final-assets/ \;
+          find release-staging -type f -path '*/vi-patch-xml/*.xml' -exec cp {} final-assets/ \;
           find release-staging -type f -name 'xml_summary.txt' -exec cp {} ./xml_summary.txt \;
           find release-staging -type f -name '*.json' -exec cp {} translations/ \;
 
           # 防呆断言：本次构建成功但未收集到产物则直接中断
-          if [ "${{ needs.build-xml-pack.result }}" = "success" ] && [ ! -f final-assets/patch1-zh.zip ]; then
-            echo "::error::未在 release-staging 中找到 patch1-zh.zip"
+          if [ "${{ needs.build-xml-pack.result }}" = "success" ] && { [ ! -f final-assets/patch1-zh.zip ] || [ ! -f final-assets/vi-patch-zh.zip ]; }; then
+            echo "::error::未在 release-staging 中找到 patch1-zh.zip 或 vi-patch-zh.zip"
             find release-staging -maxdepth 4 -ls
             exit 1
           fi
@@ -315,7 +347,9 @@ jobs:
             gh release download --pattern '*.elf' -D final-assets || echo "[INFO] 暂无历史 ELF 可继承"
           fi
           if [ "${{ needs.build-xml-pack.result }}" != "success" ]; then
-            gh release download --pattern 'patch1-zh.zip' -D final-assets || echo "[INFO] 暂无历史 XML 包可继承"
+            gh release download --pattern 'patch1-zh.zip' -D final-assets || echo "[INFO] 暂无历史 patch1-zh.zip 可继承"
+            gh release download --pattern 'vi-patch-zh.zip' -D final-assets || echo "[INFO] 暂无历史 vi-patch-zh.zip 可继承"
+            gh release download --pattern '*.xml' -D final-assets || echo "[INFO] 暂无历史独立 XML 可继承"
           fi
 
           ls -lh final-assets/
@@ -350,6 +384,8 @@ jobs:
           cat > "$NOTES_FILE" <<EOF
           # PS Patch System 中文整合版（$TAG）
 
+          > **本次更新触发源**：${{ needs.check-upstream.outputs.change_label }}
+
           ## 上游同步版本
           - **ps-patch-system**：\`${{ needs.check-upstream.outputs.sys_sha }}\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
           - **PS-Game-Patch**：基线 \`${{ needs.check-upstream.outputs.base_game_tag }}\` / 最新 \`${{ needs.check-upstream.outputs.game_tag }}\`
@@ -364,12 +400,16 @@ jobs:
           fi
 
           cat >> "$NOTES_FILE" <<'EOF'
-          ## 使用说明
-          1. 解压 `patch1-zh.zip`，将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/` 目录。
-          2. 通过 `elfldr` 向主机 `9021` 端口发送对应平台的汉化版 Payload：
-             - PS4：`patch-bundle-loader-orbis.elf`（若解压失败改用未压缩版 `patch-bundle-orbis.elf`）
-             - PS5：`patch-bundle-loader-prospero.elf`（若解压失败改用未压缩版 `patch-bundle-prospero.elf`）
-          3. 访问主机 `http://<主机IP>:23900` 开启所需补丁；GTA6 的 40/60 FPS 补丁请同时在“设置”中开启**强制开启 120Hz 输出**。
+          ## 按需下载说明
+          - **仅更新 GTA VI (VI-Patch)（日常推荐，免覆盖全库）**：
+            直接下载附件中的 **`PPSA38500.xml`**（免解压单文件）或 **`vi-patch-zh.zip`**，通过 FTP 覆盖上传到主机 `/data/user/patches/xml_prospero/PPSA38500.xml` 即可。
+          - **首次安装 / 全量更新所有游戏补丁**：
+            下载并解压 **`patch1-zh.zip`**（已包含历史 `1792785960` 全部游戏 + VI-Patch），将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/`。
+          - **汉化版 Payload（仅在 `ps-patch-system` 更新或首次使用时下载）**：
+            通过 `elfldr` 向主机 `9021` 端口发送：
+            - PS4：`patch-bundle-loader-orbis.elf`（若解压失败改用未压缩版 `patch-bundle-orbis.elf`）
+            - PS5：`patch-bundle-loader-prospero.elf`（若解压失败改用未压缩版 `patch-bundle-prospero.elf`）
+          - **使用提示**：访问 `http://<主机IP>:23900` 管理补丁；GTA6 的 40/60 FPS 补丁请同时在“设置”中开启**强制开启 120Hz 输出**，且不要与 `vi-patch.elf` 同时运行。
 
           ## 文件校验（SHA256）
           ```text
@@ -378,5 +418,5 @@ jobs:
           echo '```' >> "$NOTES_FILE"
 
           gh release create "$TAG" final-assets/* \
-            --title "PS Patch System 中文整合版 $TAG" \
+            --title "PS Patch System 中文整合版 $TAG [${{ needs.check-upstream.outputs.change_label }}]" \
             --notes-file "$NOTES_FILE"

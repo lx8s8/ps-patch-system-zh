@@ -323,22 +323,40 @@ def main() -> None:
         files[meta_file] = ver_msg
     files["patches/patch_built.md"] = f"Patch archive (ZH) built on: `{now_str}`\n".encode("utf-8")
 
-    # 8. 打包生成 dist/patch1-zh.zip
+    # 8. 打包生成全量包 dist/patch1-zh.zip，并单独导出 VI-Patch 独立包与裸 XML（方便日常单更）
     DIST_DIR.mkdir(parents=True, exist_ok=True)
     out_zip = DIST_DIR / "patch1-zh.zip"
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
         for path in sorted(files):
             zout.writestr(path, files[path])
 
+    vi_xml_dir = DIST_DIR / "vi-patch-xml"
+    vi_xml_dir.mkdir(parents=True, exist_ok=True)
+    for old_f in vi_xml_dir.glob("*.xml"):
+        old_f.unlink()
+
+    vi_zip = DIST_DIR / "vi-patch-zh.zip"
+    vi_unique_paths = sorted(set(vi_added))
+    vi_filenames: list[str] = []
+    with zipfile.ZipFile(vi_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as vz:
+        for path in vi_unique_paths:
+            if path in files:
+                vz.writestr(path, files[path])
+                fname = Path(path).name
+                if fname not in vi_filenames:
+                    (vi_xml_dir / fname).write_bytes(files[path])
+                    vi_filenames.append(fname)
+        vz.writestr("patches/xml_prospero/vi-patch-build.txt", ver_msg)
+
     summary = (
         f"- 构建时间：`{now_str}`\n"
         f"- 收录 XML 总数：**{len(parsed_xmls)}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
         f"`xml_prospero`: {dir_counts.get('patches/xml_prospero', 0)}，`xml`: {dir_counts.get('patches/xml', 0)}）\n"
-        f"- 已合并 VI-Patch：`{', '.join(vi_added) if vi_added else '无'}`\n"
+        f"- VI-Patch 独立中文文件：`{', '.join(vi_filenames) if vi_filenames else '无'}`（同步打包为 `vi-patch-zh.zip` 并已合并进 `patch1-zh.zip`）\n"
         f"- 本次新增翻译词条：Title={len(missing_titles)}，Name={len(missing_names)}，Note={len(missing_notes)}\n"
     )
     (DIST_DIR / "xml_summary.txt").write_text(summary, encoding="utf-8")
-    print(f"[OK] 成功生成 {out_zip} ({out_zip.stat().st_size:,} bytes)\n{summary}")
+    print(f"[OK] 成功生成 {out_zip} ({out_zip.stat().st_size:,} bytes) 与 {vi_zip} ({vi_zip.stat().st_size:,} bytes)\n{summary}")
 
 
 if __name__ == "__main__":
