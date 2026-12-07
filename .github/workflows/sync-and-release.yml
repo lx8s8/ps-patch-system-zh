@@ -47,6 +47,7 @@ jobs:
       base_game_tag: ${{ steps.check.outputs.base_game_tag }}
       vi_tag: ${{ steps.check.outputs.vi_tag }}
       vi_asset_id: ${{ steps.check.outputs.vi_asset_id }}
+      vi_source_json: ${{ steps.check.outputs.vi_source_json }}
       change_label: ${{ steps.check.outputs.change_label }}
     steps:
       - name: Checkout 本仓库
@@ -63,12 +64,10 @@ jobs:
 
           SYS_SHA=$(gh api repos/illusionyy/ps-patch-system/commits/main --jq .sha)
           GAME_TAG=$(gh api repos/illusionyy/PS-Game-Patch/releases/latest --jq .tag_name)
-          VI_RELEASE=$(gh api repos/ZiZc3/VI-Patch/releases/latest)
-          VI_TAG=$(jq -er '.tag_name' <<< "$VI_RELEASE")
-          if ! VI_ASSET_ID=$(jq -er '.assets[] | select(.name == "PPSA38500-XML.zip" and .state == "uploaded") | .id' <<< "$VI_RELEASE"); then
-            echo "::error::VI-Patch Release $VI_TAG 缺少 PPSA38500-XML.zip 附件"
-            exit 1
-          fi
+          VI_RESOLVED=$(python3 scripts/build_zh_patches.py --resolve-vi-upstream --retry-missing)
+          VI_TAG=$(jq -er '.vi_tag' <<< "$VI_RESOLVED")
+          VI_ASSET_ID=$(jq -er '.vi_asset_id' <<< "$VI_RESOLVED")
+          VI_SOURCE_DESC=$(jq -r '.description // ""' <<< "$VI_RESOLVED")
 
           BASE_GAME_TAG=$(jq -r '.base_game_patch_tag // "1792785960"' state/upstream.json 2>/dev/null || echo "1792785960")
           OLD_SYS=$(jq -r '.ps_patch_system // ""' state/upstream.json 2>/dev/null || echo "")
@@ -122,7 +121,7 @@ jobs:
 
           echo "ps-patch-system: $OLD_SYS -> $SYS_SHA (rebuild=$SYS_CHANGED)"
           echo "PS-Game-Patch:   $OLD_GAME -> $GAME_TAG (base=$BASE_GAME_TAG)"
-          echo "VI-Patch:        $OLD_VI_TAG ($OLD_VI_ASSET_ID) -> $VI_TAG ($VI_ASSET_ID) (rebuild_xml=$XML_CHANGED)"
+          echo "VI-Patch:        $OLD_VI_TAG ($OLD_VI_ASSET_ID) -> $VI_TAG ($VI_ASSET_ID) [$VI_SOURCE_DESC] (rebuild_xml=$XML_CHANGED)"
           echo "change_label:    $CHANGE_LABEL"
 
           {
@@ -133,6 +132,9 @@ jobs:
             echo "base_game_tag=$BASE_GAME_TAG"
             echo "vi_tag=$VI_TAG"
             echo "vi_asset_id=$VI_ASSET_ID"
+            echo "vi_source_json<<__VI_SOURCE_EOF__"
+            printf '%s\n' "$VI_RESOLVED"
+            echo "__VI_SOURCE_EOF__"
             echo "change_label=$CHANGE_LABEL"
           } >> "$GITHUB_OUTPUT"
 
@@ -288,11 +290,16 @@ jobs:
       - name: Checkout 本仓库
         uses: actions/checkout@v4
 
+      - name: 运行补丁脚本兼容性测试
+        run: python3 -m unittest discover -s tests -v
+
       - name: 合并历史补丁 + VI-Patch 并执行增量中文翻译
         env:
           BASE_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
           LATEST_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.game_tag }}
           VI_PATCH_TAG: ${{ needs.check-upstream.outputs.vi_tag }}
+          VI_PATCH_SOURCE_JSON: ${{ needs.check-upstream.outputs.vi_source_json }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           LLM_API_URL: ${{ secrets.LLM_API_URL }}
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_MODEL: ${{ secrets.LLM_MODEL }}

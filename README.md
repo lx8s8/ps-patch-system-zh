@@ -4,7 +4,7 @@
 
 - 核心框架：[illusionyy/ps-patch-system](https://github.com/illusionyy/ps-patch-system)（Apache-2.0）
 - 游戏补丁库：[illusionyy/PS-Game-Patch](https://github.com/illusionyy/PS-Game-Patch)（包含 `1792785960` 历史全量底包及后续更新）
-- GTA VI 专项补丁跟踪上游最新正式 Release 的 `PPSA38500-XML.zip` 附件。 [ZiZc3/VI-Patch Releases](https://github.com/ZiZc3/VI-Patch/releases)
+- GTA VI 专项补丁自动跟踪上游最新正式 Release 的 XML/ZIP 补丁附件（兼容附件改名、裸 XML、多版本合并 XML 与未附带 XML 时的回退探测）。 [ZiZc3/VI-Patch Releases](https://github.com/ZiZc3/VI-Patch/releases)
 
 ## 核心特性
 
@@ -38,7 +38,7 @@
 3. **打开管理界面**：在主机浏览器访问 `http://127.0.0.1:23900`（或电脑/手机访问 `http://<主机IP>:23900`）。
 4. **GTA VI 多版本安装**。从 `vi-patch-zh.zip` 取出 `patches/xml_prospero/PPSA38500.xml`，上传到 `/data/user/patches/xml_prospero/`。这一个文件可让 WebUI 查看所有收录版本。也可以从版本目录取出 `PPSA38500.xml`，或把带版本号的附件重命名为这个文件名，只安装单个版本。全量更新会覆盖为最新版 XML，需要多版本时再覆盖安装独立包中的文件。使用 GTA VI XML 补丁时避免同时注入 `vi-patch.elf`。开启 `60 FPS` 或 `40 FPS` 时，在设置中开启 **强制开启 120Hz 输出**。
 
-工作流在 VI-Patch Release 标签或 XML 附件 ID 变化时重建补丁包。脚本从每份 XML 的 `AppVer` 识别游戏版本，并按版本号的数字分段比较。后续上游在同一附件结构中增加版本时，独立包会自动收录，全量包会自动选用最新版本。
+工作流在 VI-Patch Release 标签或 XML 附件指纹变化时重建补丁包。脚本自动兼容上游改名 ZIP、单/多裸 XML、Windows 反斜杠路径、嵌套 ZIP 及多版本单 XML，按 `<TitleID>` 与 `<Metadata AppVer>` 提取并按版本号数字分段排序；若最新 Release 暂未附带 XML，会自动短时重试并在历史完整 Release 与仓库源码 XML 间回退。后续上游增减版本或调整目录结构时，独立包会自动收录全部版本，全量包会自动选用最新版本。
 
 ## 配置自动翻译
 
