@@ -41,23 +41,7 @@
 
 工作流在 VI-Patch Release 标签或 XML 附件指纹变化时重建补丁包。脚本自动兼容上游改名 ZIP、单/多裸 XML、Windows 反斜杠路径、嵌套 ZIP 及多版本单 XML，按 `<TitleID>` 与 `<Metadata AppVer>` 提取并按版本号数字分段排序；若最新 Release 暂未附带 XML，会自动短时重试并在历史完整 Release 与仓库源码 XML 间回退。后续上游增减版本或调整目录结构时，独立包会自动收录全部版本，全量包会自动选用最新版本。
 
-## 配置自动翻译
-
-在模型服务商后台创建 API Key，然后在仓库 [Settings → Secrets and variables → Actions](../../settings/secrets/actions) 的 **Repository secrets** 中添加以下三项。
-
-| Secret | DeepSeek Flash | OpenAI GPT-4.1 mini |
-| --- | --- | --- |
-| `LLM_API_KEY` | DeepSeek API Key | OpenAI API Key |
-| `LLM_API_URL` | `https://api.deepseek.com/chat/completions` | `https://api.openai.com/v1/chat/completions` |
-| `LLM_MODEL` | `deepseek-flash` | `gpt-4.1-mini` |
-
-其他模型可通过 OpenAI 兼容的 HTTPS Chat Completions 接口接入。服务需接受 `response_format: {"type":"json_object"}` 和 `temperature: 0.1`。`LLM_API_URL` 填完整请求地址。 [DeepSeek API 文档](https://api-docs.deepseek.com/guides/json_mode/) · [OpenAI 模型文档](https://developers.openai.com/api/docs/models/gpt-4.1-mini)
-
-配置好后，可在 [Actions 工作流](../../actions/workflows/sync-and-release.yml) 点击 **Run workflow**，开启 `force_xml` 重新打包。词典里已有的译文会直接复用。缺少配置或模型调用失败时，补丁包会保留对应词条的原文，并在下次 XML 打包时重试。发布摘要会分别显示翻译成功和待翻译的数量。
-
-首次接入或更换密钥时，可在同一次手动运行中勾选 `verify_translation`。工作流会额外发送一条独立样例，验证模型能返回中文。样例不会写入词典或补丁包，验证失败会在发布前停止。
-
-实际 API Key 只填到 Repository secrets，避免写进代码、工作流文件和提交记录。三个 Secret 只注入 XML 翻译步骤，工作流仅在发布任务中授予仓库写权限，外部 fork PR 不会触发该工作流。
+## 人工校对
 
 人工校对可直接编辑 `translations/titles.json`、`translations/names.json` 或 `translations/notes.json`，提交到 `main` 后会触发重新打包。
 
