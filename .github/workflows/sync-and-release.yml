@@ -439,7 +439,7 @@ jobs:
             通过 `elfldr` 向主机 `9021` 端口发送：
             - PS4：`patch-bundle-loader-orbis.elf`（若解压失败改用未压缩版 `patch-bundle-orbis.elf`）
             - PS5：`patch-bundle-loader-prospero.elf`（若解压失败改用未压缩版 `patch-bundle-prospero.elf`）
-          - **使用提示**：访问 `http://<主机IP>:23900` 管理补丁；GTA6 的 40/60 FPS 补丁请同时在“设置”中开启**强制开启 120Hz 输出**，且不要与 `vi-patch.elf` 同时运行。
+          - **使用提示**：访问 `http://<主机IP>:23900` 管理补丁。使用 GTA6 的 40/60 FPS 补丁前，在 PS5 的本机游戏列表给 GTA6 勾选 **强制 120Hz**，且避免同时运行 `vi-patch.elf`。
 
           ## 文件校验（SHA256）
           ```text

@@ -16,6 +16,7 @@
    - WebUI 在 PS4/PS5 列表页自动识别本机已安装游戏（综合读取 `appinfo.db` / `app.db`（支持 WAL/锁冲突只读回退与 PS5 `tbl_contentinfo`）、内置/外置硬盘目录、`param.sfo` / `param.json` 及 PS4 `patch.pkg` / `app.pkg` 明文头），将本机游戏置顶并显示版本号与补丁匹配状态；
    - 其余未安装游戏默认折叠并按游戏名归并多地区 Title ID（搜索时自动展开命中项），同时改用轻量 XML 摘要缓存大幅提升 PS4 大量补丁文件下的列表与开关响应速度；
    - 详情页精确区分“未安装 / 已安装未读到版本 / 已安装具体版本”，匹配版本及适用模式匹配补丁默认展开，也可通过下拉框手动切换其他版本。
+6. **PS5 的 120Hz 游戏白名单**。在 PS4 或 PS5 分类的本机游戏列表里勾选 **强制 120Hz**，选择按 Title ID 保存，游戏下次启动时生效。旧版全局开关升级后需要重新按游戏勾选。
 
 ## 快捷下载（永久最新直链）
 
@@ -36,7 +37,7 @@
    - **PS4**：`patch-bundle-loader-orbis.elf`（解压异常时改用 `patch-bundle-orbis.elf`）
    - **PS5**：`patch-bundle-loader-prospero.elf`（解压异常时改用 `patch-bundle-prospero.elf`）
 3. **打开管理界面**：在主机浏览器访问 `http://127.0.0.1:23900`（或电脑/手机访问 `http://<主机IP>:23900`）。
-4. **GTA VI 多版本安装**。从 `vi-patch-zh.zip` 取出 `patches/xml_prospero/PPSA38500.xml`，上传到 `/data/user/patches/xml_prospero/`。这一个文件可让 WebUI 查看所有收录版本。也可以从版本目录取出 `PPSA38500.xml`，或把带版本号的附件重命名为这个文件名，只安装单个版本。全量更新会覆盖为最新版 XML，需要多版本时再覆盖安装独立包中的文件。使用 GTA VI XML 补丁时避免同时注入 `vi-patch.elf`。开启 `60 FPS` 或 `40 FPS` 时，在设置中开启 **强制开启 120Hz 输出**。
+4. **GTA VI 多版本安装**。从 `vi-patch-zh.zip` 取出 `patches/xml_prospero/PPSA38500.xml`，上传到 `/data/user/patches/xml_prospero/`。这一个文件可让 WebUI 查看所有收录版本。也可以从版本目录取出 `PPSA38500.xml`，或把带版本号的附件重命名为这个文件名，只安装单个版本。全量更新会覆盖为最新版 XML，需要多版本时再覆盖安装独立包中的文件。使用 GTA VI XML 补丁时避免同时注入 `vi-patch.elf`。开启 `60 FPS` 或 `40 FPS` 时，在 PS5 的本机游戏列表给 GTA VI 勾选 **强制 120Hz**，然后重启游戏。
 
 工作流在 VI-Patch Release 标签或 XML 附件指纹变化时重建补丁包。脚本自动兼容上游改名 ZIP、单/多裸 XML、Windows 反斜杠路径、嵌套 ZIP 及多版本单 XML，按 `<TitleID>` 与 `<Metadata AppVer>` 提取并按版本号数字分段排序；若最新 Release 暂未附带 XML，会自动短时重试并在历史完整 Release 与仓库源码 XML 间回退。后续上游增减版本或调整目录结构时，独立包会自动收录全部版本，全量包会自动选用最新版本。
 

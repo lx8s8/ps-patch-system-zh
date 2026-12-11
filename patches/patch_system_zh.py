@@ -8,7 +8,8 @@
   4. 汉化 WebUI 文案、PS5 桌面快捷方式名称及系统通知提示；
   5. 增强 PS4/PS5 本机游戏与版本识别（兼容内置/外置硬盘、app.db/appinfo.db 锁兜底、param.sfo 与 PKG 明文头）；
   6. 在 PS4/PS5 列表页将本机已安装游戏置顶展示，未安装补丁默认折叠并按游戏名归并多地区 Title ID；
-  7. 列表页改用轻量 XML 摘要缓存并优化 /toggle 保存路径，大幅提升 PS4 大量 XML 场景下的响应速度。
+  7. 列表页改用轻量 XML 摘要缓存并优化 /toggle 保存路径，大幅提升 PS4 大量 XML 场景下的响应速度；
+  8. 在 PS5 主机上按本机游戏的 Title ID 保存 120Hz 白名单。
 """
 
 from pathlib import Path
@@ -16,19 +17,22 @@ from shutil import copyfile
 import sys
 
 
-def replace_exact(path: Path, old: str, new: str, required: bool = True, label: str = "") -> bool:
-    """精确替换单处源码锚点，支持幂等重跑。"""
+def replace_exact(path: Path, old: str | tuple[str, ...], new: str, required: bool = True, label: str = "") -> bool:
+    """精确替换单处源码锚点，支持上游多个已知版本和幂等重跑。"""
     text = path.read_text(encoding="utf-8")
     if new in text:
         return True
-    if old not in text:
-        msg = f"锚点未找到 [{label or path.name}]: {path}"
-        if required:
-            raise RuntimeError(f"{msg}\n--- 期望匹配片段 ---\n{old}")
-        print(f"[WARN] {msg}（可选汉化项已跳过）")
-        return False
-    path.write_text(text.replace(old, new, 1), encoding="utf-8")
-    return True
+    anchors = (old,) if isinstance(old, str) else old
+    for anchor in anchors:
+        if anchor in text:
+            path.write_text(text.replace(anchor, new, 1), encoding="utf-8")
+            return True
+    msg = f"锚点未找到 [{label or path.name}]: {path}"
+    if required:
+        expected = "\n--- 或 ---\n".join(anchors)
+        raise RuntimeError(f"{msg}\n--- 期望匹配片段 ---\n{expected}")
+    print(f"[WARN] {msg}（可选汉化项已跳过）")
+    return False
 
 
 def replace_all_exact(path: Path, old: str, new: str, required: bool = False, label: str = "") -> int:
@@ -56,11 +60,11 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
     replace_exact(
         web_cpp,
         '#include "../shared/patch-common.h"',
-        f'#include "../shared/patch-common.h"\n#include "{header}"',
+        f'#include "../shared/patch-common.h"\n#include "../shared/videoout_120hz.hpp"\n#include "{header}"',
         label="接入本机游戏版本头文件",
     )
 
-    # 2. 补充旧版 xml 目录名称与系统目录中文名
+    # 2. 汉化系统目录名称
     replace_exact(
         web_cpp,
         """static const std::map<std::string, std::string> g_friendly_names = {
@@ -72,7 +76,6 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
     {XML_PS4_PATH, "PS4"},
     {XML_PS5_PATH, "PS5"},
     {XML_SYSTEM_PATH, "系统"},
-    {"xml", "PS4 (旧版)"},
 };""",
         label="目录标签友好名称",
     )
@@ -112,6 +115,34 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
     {
         return dirname == XML_PS4_PATH || dirname == XML_PS5_PATH || dirname == "xml";
     }
+
+#if defined(__PROSPERO__)
+    fs::path videoout_120hz_dir() const
+    {
+        return fs::path(patches_root) / VIDEOOUT_120HZ_DIR;
+    }
+
+    bool set_videoout_120hz(const std::string& tid, bool enabled) const
+    {
+        const auto dir = videoout_120hz_dir();
+        const auto marker = dir / tid;
+        std::error_code ec;
+        if (!enabled)
+        {
+            fs::remove(marker, ec);
+            return !ec;
+        }
+
+        fs::create_directory(dir, ec);
+        if (ec)
+        {
+            return false;
+        }
+        std::ofstream file(marker, std::ios::app);
+        file.close();
+        return file.good();
+    }
+#endif
 
     static std::string join_strings(const std::vector<std::string>& items, const char* sep = ", ")
     {
@@ -309,7 +340,7 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
         label="注入轻量摘要与本机游戏缓存",
     )
 
-    # 4. 过滤不含 XML 的杂项目录（如 misc），并按 PS4 -> PS5 -> 系统 -> 其他排序
+    # 4. 隐藏旧版 xml 目录，过滤不含补丁 XML 的杂项目录，并固定标签顺序
     replace_exact(
         web_cpp,
         """    std::vector<fs::path> get_tab_dirs() const
@@ -348,7 +379,6 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
             if (name == XML_PS4_PATH) return 0;
             if (name == XML_PS5_PATH) return 1;
             if (name == XML_SYSTEM_PATH) return 2;
-            if (name == "xml") return 4;
             return 3;
         };
 
@@ -365,6 +395,10 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
                 continue;
             }
             const std::string name = de.path().filename().string();
+            if (name == "xml")
+            {
+                continue;
+            }
             const bool is_builtin = (name == XML_PS4_PATH || name == XML_PS5_PATH || name == XML_SYSTEM_PATH);
             if (is_builtin || has_patch_xml(de.path()))
             {
@@ -404,6 +438,9 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
                       ".file-row.installed-row:hover{background:rgba(102,187,106,0.12)}"
                       ".file-main{flex:1;min-width:0}"
                       ".file-title{color:var(--txt);font-weight:500;margin-right:8px}"
+                      ".videoout-choice{flex-shrink:0;white-space:nowrap;color:var(--txt-dim)}"
+                      ".videoout-choice>span{color:inherit}"
+                      "#videoout-status{color:#ef9a9a}"
                       ".badge-row{display:inline-flex;flex-wrap:wrap;gap:6px;margin-top:4px;vertical-align:middle}"
                       ".badge-tag{display:inline-block;padding:1px 7px;border-radius:10px;font-size:11px;line-height:18px}"
                       ".badge-ver{background:#1b3b24;color:#81c784;border:1px solid #2e5d3b}"
@@ -581,6 +618,9 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
         std::vector<FlatRow> enabled_other_rows;
         std::vector<const XmlSummary*> uninstalled_items;
 
+#if defined(__PROSPERO__)
+        std::unordered_set<std::string> listed_games;
+#endif
         for (const auto& s : summaries)
         {
             const std::size_t en_cnt = count_enabled_hashes(s.hashes);
@@ -596,6 +636,9 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
                 const bool exact_match = !ver.empty() &&
                                          std::find(s.vers.begin(), s.vers.end(), ver) != s.vers.end();
                 installed_rows.push_back({&s, ver, true, exact_match, en_cnt});
+#if defined(__PROSPERO__)
+                listed_games.insert(s.tid);
+#endif
             }
             else if (en_cnt > 0)
             {
@@ -606,6 +649,27 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
                 uninstalled_items.push_back(&s);
             }
         }
+
+#if defined(__PROSPERO__)
+        std::vector<XmlSummary> installed_without_xml;
+        if (dirname == XML_PS4_PATH || dirname == XML_PS5_PATH)
+        {
+            installed_without_xml.reserve(installed_games.size());
+            for (const auto& [tid, game] : installed_games)
+            {
+                const bool same_platform = dirname == XML_PS5_PATH
+                                                ? game_version::is_ps5_title_id(tid)
+                                                : game_version::is_ps4_title_id(tid);
+                if (game.installed && same_platform && listed_games.find(tid) == listed_games.end())
+                {
+                    auto& summary = installed_without_xml.emplace_back();
+                    summary.tid = tid;
+                    summary.titles_joined = "无补丁 XML";
+                    installed_rows.push_back({&summary, game.version, true, false, 0});
+                }
+            }
+        }
+#endif
 
         // 本机已安装游戏优先展示已启用补丁的条目，其次按标题与 Title ID 排序
         std::sort(installed_rows.begin(), installed_rows.end(), [](const FlatRow& a, const FlatRow& b) {
@@ -652,9 +716,16 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
             const auto& s = *r.summary;
             out << "<div class='file-row filter-item" << (r.is_installed ? " installed-row" : "") << "' data-search='"
                 << he(s.titles_joined) << " " << he(s.tid) << " " << he(s.vers_joined)
-                << (r.installed_ver.empty() ? "" : " " + he(r.installed_ver)) << "'>\n"
-                << "<a href='/" << he(dirname) << "/" << he(s.fname) << "'>" << he(s.tid) << "</a>\n"
-                << "<div class='file-main'>"
+                << (r.installed_ver.empty() ? "" : " " + he(r.installed_ver)) << "'>\n";
+            if (s.fname.empty())
+            {
+                out << "<code>" << he(s.tid) << "</code>\n";
+            }
+            else
+            {
+                out << "<a href='/" << he(dirname) << "/" << he(s.fname) << "'>" << he(s.tid) << "</a>\n";
+            }
+            out << "<div class='file-main'>"
                 << "<span class='file-title'>"
                 << he(s.titles_joined.empty() ? "(无标题)" : s.titles_joined) << "</span>";
 
@@ -672,7 +743,7 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
                     {
                         out << "<span class='badge-tag badge-mask'>通用匹配</span>";
                     }
-                    else
+                    else if (!s.fname.empty())
                     {
                         out << "<span class='badge-tag badge-mismatch'>无对应版本</span>";
                     }
@@ -692,8 +763,23 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
             }
             out << "</span>";
 
-            out << "<div class='file-meta'>支持版本：" << he(s.vers_joined.empty() ? "-" : s.vers_joined)
-                << "</div></div>\n</div>\n";
+            if (!s.fname.empty())
+            {
+                out << "<div class='file-meta'>支持版本：" << he(s.vers_joined.empty() ? "-" : s.vers_joined) << "</div>";
+            }
+            out << "</div>\n";
+#if defined(__PROSPERO__)
+            if (r.is_installed && game_version::is_game_title_id(s.tid))
+            {
+                std::error_code ec;
+                const bool on = fs::is_regular_file(videoout_120hz_dir() / s.tid, ec);
+                out << "<label class='videoout-choice'>"
+                    << "<input type='checkbox' class='filled-in' data-title-id='" << he(s.tid)
+                    << "' onchange='saveVideoout120Hz(this)'" << (on ? " checked" : "") << ">"
+                    << "<span>强制 120Hz</span></label>\n";
+            }
+#endif
+            out << "</div>\n";
         };
 
         std::ostringstream o;
@@ -709,7 +795,7 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
         if (game_tab)
         {
             o << "<a class='refresh-btn' href='/" << he(dirname) << "?refresh=1'>&#8635; 刷新本机游戏</a>\n"
-              << "<span class='folder-stats'>本机匹配 " << installed_rows.size()
+              << "<span class='folder-stats'>本机游戏 " << installed_rows.size()
               << " 款 · 补丁库共 " << summaries.size() << " 个 XML</span>\n";
         }
         else
@@ -718,7 +804,14 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
         }
         o << "</div>\n";
 
-        if (summaries.empty())
+#if defined(__PROSPERO__)
+        if (!installed_rows.empty() && game_tab)
+        {
+            o << "<p id='videoout-status' role='status' hidden></p>\n";
+        }
+#endif
+
+        if (summaries.empty() && installed_rows.empty())
         {
             o << "<p style='color:var(--txt-dim)'>未找到 XML 补丁文件，请将补丁放入 /data/user/patches/。</p>\n";
         }
@@ -811,6 +904,26 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
              "  }\n"
              "}\n"
              "</script>\n";
+
+#if defined(__PROSPERO__)
+        o << "<script>\n"
+             "function saveVideoout120Hz(input){\n"
+             "  var checked=input.checked;\n"
+             "  var status=document.getElementById('videoout-status');\n"
+             "  input.disabled=true;\n"
+             "  status.hidden=true;\n"
+             "  fetch('/set_120hz?title_id='+encodeURIComponent(input.dataset.titleId)+'&enabled='+(checked?'1':'0'),"
+             "        {method:'POST'})\n"
+             "    .then(function(response){if(!response.ok) throw new Error('save failed');})\n"
+             "    .catch(function(){\n"
+             "      input.checked=!checked;\n"
+             "      status.textContent='保存 120Hz 设置失败，请重试。';\n"
+             "      status.hidden=false;\n"
+             "    })\n"
+             "    .then(function(){input.disabled=false;});\n"
+             "}\n"
+             "</script>\n";
+#endif
 
         o << common_foot();
         return o.str();
@@ -1085,15 +1198,283 @@ def add_installed_games_and_version_ui(web_cpp: Path) -> None:
     )
 
 
+def add_videoout_allowlist(repo_dir: Path, web_cpp: Path) -> None:
+    """将全局 120Hz 设置替换为 PS5 本机游戏白名单。"""
+    header = "videoout_120hz.hpp"
+    copyfile(Path(__file__).with_name(header), repo_dir / "shared" / header)
+
+    replace_exact(
+        web_cpp,
+        '        add_setting("apply_120hz_videoout", "Patch VideoOut for 120hz", "Patches libSceVideoOut for 120hz", SettingType::Bool, "0");',
+        "        // 120Hz is configured per installed game.",
+        label="移除全局 120Hz 开关",
+    )
+    replace_exact(
+        web_cpp,
+        '''                             : code == 204 ? "No Content"
+                             : code == 302 ? "Found"
+                             : code == 503 ? "Service Unavailable"''',
+        '''                             : code == 204 ? "No Content"
+                             : code == 302 ? "Found"
+                             : code == 400 ? "Bad Request"
+                             : code == 405 ? "Method Not Allowed"
+                             : code == 500 ? "Internal Server Error"
+                             : code == 503 ? "Service Unavailable"''',
+        label="120Hz 保存结果的 HTTP 状态",
+    )
+    replace_exact(
+        web_cpp,
+        '                case sid("/set_setting"):',
+        r"""#if defined(__PROSPERO__)
+                case sid("/set_120hz"):
+                {
+                    const auto params = parse_qs(qs);
+                    const auto tid = params.find("title_id");
+                    const auto enabled = params.find("enabled");
+                    if (method != "POST")
+                    {
+                        resp = http_resp(405, "text/plain", "");
+                    }
+                    else if (tid == params.end() || !game_version::is_game_title_id(tid->second) ||
+                             enabled == params.end() || (enabled->second != "0" && enabled->second != "1"))
+                    {
+                        resp = http_resp(400, "text/plain", "");
+                    }
+                    else
+                    {
+                        std::lock_guard<std::mutex> lock(mtx);
+                        const bool on = enabled->second == "1";
+                        const auto& games = get_installed_games(false);
+                        const auto game = games.find(tid->second);
+                        if (on && (game == games.end() || !game->second.installed))
+                        {
+                            resp = http_resp(400, "text/plain", "");
+                        }
+                        else
+                        {
+                            const bool saved = set_videoout_120hz(tid->second, on);
+                            resp = http_resp(saved ? 204 : 500, "text/plain", "");
+                        }
+                    }
+                    write(cli, resp.c_str(), resp.size());
+                    close(cli);
+                    return;
+                }
+#endif
+                case sid("/set_setting"):""",
+        label="本机游戏 120Hz 保存接口",
+    )
+
+    shellcore = repo_dir / "host/shellcode/shellcore_attribute.cpp"
+    replace_exact(
+        shellcore,
+        '#include "../../shared/path.h"',
+        '#include "../../shared/path.h"\n#include "../../shared/videoout_120hz.hpp"',
+        label="高刷新率能力读取白名单",
+    )
+    replace_exact(
+        shellcore,
+        """static void enableHFR(const char* title_id, ATTRIBUTE3& a3)
+{""",
+        """static void enableHFR(const char* title_id, ATTRIBUTE3& a3)
+{
+    if (!videoout_120hz_enabled(title_id))
+    {
+        return;
+    }
+""",
+        label="对白名单内游戏启用高刷新率能力",
+    )
+
+    server = repo_dir / "patch-server/server_patch.cpp"
+    replace_exact(
+        server,
+        """static void do_120hz_patch(const pid_t pid, dynlib_list& info_list, patch_120hz::patch_120hz_context& hfr)
+{
+    const bool enabled = apply_120hz_enabled();
+    if (!g_patch_registry.m_hfr_patched && enabled)""",
+        """static void do_120hz_patch(const pid_t pid, dynlib_list& info_list,
+                           patch_120hz::patch_120hz_context& hfr, bool requested)
+{
+    if (requested)""",
+        label="按当前游戏决定是否强制 120Hz",
+    )
+    replace_exact(
+        server,
+        """    }
+    if (!enabled)
+    {
+        // mark patched for this pid
+        g_patch_registry.m_hfr_patched = true;
+    }
+}
+#endif
+
+static void run_prx_load_patch(const client_data& read_client, const uint32_t id_h)""",
+        """    }
+}
+#endif
+
+static void run_prx_load_patch(const client_data& read_client, const char* title_id)""",
+        label="使用完整 Title ID 判断是否强制开启 120Hz",
+    )
+    replace_exact(
+        server,
+        """        if (hfr.ucc.isUCC_TitleID && hfr.m_vo_handle && hfr.m_vdec2_handle)
+        {
+            hfr.run_120hz_videoout_patch();
+            g_patch_registry.m_hfr_patched = true;
+        }
+        else if (!hfr.ucc.isUCC_TitleID && hfr.m_videoout)
+        {
+            hfr.run_120hz_videoout_patch();
+            g_patch_registry.m_hfr_patched = true;
+        }""",
+        """        const bool ready = hfr.ucc.isUCC_TitleID
+                               ? hfr.m_vo_handle && hfr.m_vdec2_handle
+                               : hfr.m_videoout != nullptr;
+        if (ready && g_patch_registry.take_hfr_request(pid))
+        {
+            hfr.run_120hz_videoout_patch();
+        }""",
+        label="按进程记录已应用的 120Hz 设置",
+    )
+    replace_exact(
+        server,
+        "        hfr.ucc.isUCC_TitleID = hfr.isUCC(id_h);",
+        """        hfr.ucc.isUCC_TitleID = hfr.isUCC(sid(title_id));
+        const bool requested = g_patch_registry.hfr_requested(read_client.clientPid, title_id);
+#else
+        (void)title_id;""",
+        label="进程启动时读取并记住 120Hz 配置",
+    )
+    replace_exact(
+        server,
+        "                        do_120hz_patch(read_client.clientPid, info_list, hfr);",
+        "                        do_120hz_patch(read_client.clientPid, info_list, hfr, requested);",
+        label="非白名单游戏跳过强制 120Hz",
+    )
+    replace_exact(
+        server,
+        """        const auto id_hash = sid(appinfo.title_id);
+        run_prx_load_patch(read_client, id_hash);""",
+        "        run_prx_load_patch(read_client, appinfo.title_id);",
+        label="模块事件传递游戏 Title ID",
+    )
+    replace_exact(
+        server,
+        "                run_prx_load_patch(read_client, id_hash);",
+        "                run_prx_load_patch(read_client, appinfo.title_id);",
+        label="游戏启动传递 Title ID",
+    )
+
+    registry = repo_dir / "patch-server/patch_reg.hpp"
+    replace_exact(
+        registry,
+        "    bool m_hfr_patched = false;",
+        """    std::unordered_map<pid_t, bool> hfr_pending;
+    bool hfr_requested(pid_t pid, const char* title_id);
+    bool take_hfr_request(pid_t pid);""",
+        label="区分同时运行的游戏进程",
+    )
+    registry_cpp = registry.with_suffix(".cpp")
+    replace_exact(
+        registry_cpp,
+        '#include "patch_reg.hpp"',
+        '#include "patch_reg.hpp"\n#include "../shared/videoout_120hz.hpp"',
+        label="VideoOut 读取白名单",
+    )
+    replace_exact(
+        registry_cpp,
+        "bool PatchRegistry::clear_if_exists(const pid_t pid)",
+        """#if defined(__PROSPERO__)
+bool PatchRegistry::hfr_requested(pid_t pid, const char* title_id)
+{
+    std::lock_guard<std::mutex> lock(mtx);
+    auto [request, first_check] = hfr_pending.try_emplace(pid, false);
+    if (first_check)
+    {
+        patched.try_emplace(pid);
+        request->second = videoout_120hz_enabled(title_id);
+    }
+    return request->second;
+}
+
+bool PatchRegistry::take_hfr_request(pid_t pid)
+{
+    std::lock_guard<std::mutex> lock(mtx);
+    const auto request = hfr_pending.find(pid);
+    if (request == hfr_pending.end() || !request->second)
+    {
+        return false;
+    }
+    request->second = false;
+    return true;
+}
+#endif
+
+bool PatchRegistry::clear_if_exists(const pid_t pid)""",
+        label="同步保存启动决定并避免重复应用 120Hz",
+    )
+    replace_exact(
+        registry_cpp,
+        """            it = patched.erase(it);
+#if defined(__PROSPERO__)
+            m_hfr_patched = false;
+#endif""",
+        """#if defined(__PROSPERO__)
+            hfr_pending.erase(it->first);
+#endif
+            it = patched.erase(it);""",
+        label="随已退出游戏清理 120Hz 状态",
+    )
+    replace_exact(
+        registry_cpp,
+        """    remove_stale_pids();
+    auto it = patched.find(pid);""",
+        """    remove_stale_pids();
+#if defined(__PROSPERO__)
+    hfr_pending.erase(pid);
+#endif
+    auto it = patched.find(pid);""",
+        label="随进程重新登记清理 120Hz 状态",
+    )
+    replace_exact(
+        repo_dir / "patch-server/patch_web_xml.hpp",
+        "bool apply_patch_diagnostic_enabled();\nbool apply_120hz_enabled();\nbool pop_up_browser_enabled();",
+        "bool apply_patch_diagnostic_enabled();\nbool pop_up_browser_enabled();",
+        label="移除旧 120Hz 设置声明",
+    )
+    replace_exact(
+        repo_dir / "patch-server/patch_web_xml.cpp",
+        """bool apply_patch_diagnostic_enabled()
+{
+    return get_root_settings_bool("apply_patch_diagnostic");
+}
+
+bool apply_120hz_enabled()
+{
+    return get_root_settings_bool("apply_120hz_videoout");
+}
+
+bool pop_up_browser_enabled()""",
+        """bool apply_patch_diagnostic_enabled()
+{
+    return get_root_settings_bool("apply_patch_diagnostic");
+}
+
+bool pop_up_browser_enabled()""",
+        label="移除旧 120Hz 设置读取",
+    )
+
+
 def apply_patches(repo_dir: Path) -> None:
     web_cpp = repo_dir / "patch-web/main.cpp"
     if not web_cpp.exists():
         raise FileNotFoundError(f"未找到上游源码文件: {web_cpp}")
 
-    # 1. [必需] 修复 he()：放行 UTF-8 多字节字符，补全单引号转义，新增 he_note() 支持 \n 换行
-    replace_exact(
-        web_cpp,
-        """static std::string he(const std::string& s)
+    # 1. [必需] 兼容上游 UTF-8 修复前后的 he()，补齐单引号转义与备注换行
+    legacy_he = """static std::string he(const std::string& s)
 {
     std::string o;
     for (unsigned char c : s)
@@ -1122,7 +1503,11 @@ def apply_patches(repo_dir: Path) -> None:
         }
     }
     return o;
-}""",
+}"""
+    utf8_he = legacy_he.replace("o += '?';", "o += (char)c;")
+    replace_exact(
+        web_cpp,
+        (legacy_he, utf8_he),
         """static std::string he(const std::string& s)
 {
     std::string o;
@@ -1224,6 +1609,7 @@ static std::string he_note(const std::string& s)
     )
 
     add_installed_games_and_version_ui(web_cpp)
+    add_videoout_allowlist(repo_dir, web_cpp)
 
     # 4. WebUI 界面文案汉化
     single_replacements = [
@@ -1253,11 +1639,6 @@ static std::string he_note(const std::string& s)
             'add_setting("apply_patch_diagnostic", "Patch Diagnostic", "Enable verbose notification during patching process", SettingType::Bool, "0");',
             'add_setting("apply_patch_diagnostic", "补丁诊断通知", "应用补丁时在主机右上角显示详细调试通知", SettingType::Bool, "0");',
             "设置项-诊断通知",
-        ),
-        (
-            'add_setting("apply_120hz_videoout", "Patch VideoOut for 120hz", "Patches libSceVideoOut for 120hz", SettingType::Bool, "0");',
-            'add_setting("apply_120hz_videoout", "强制开启 120Hz 输出", "修补 libSceVideoOut 强制启用 120Hz（GTA6 40/60FPS 等高帧率补丁必需）", SettingType::Bool, "0");',
-            "设置项-120Hz",
         ),
         (
             'add_setting("pop_up_browser", "Pop Up Browser", "Automatically opens the browser when injecting the payload", SettingType::Bool, "1");',
