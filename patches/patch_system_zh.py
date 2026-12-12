@@ -1468,6 +1468,39 @@ bool pop_up_browser_enabled()""",
     )
 
 
+def harden_shellcore_codegen(repo_dir: Path) -> None:
+    """Shellcode is relocated into a code cave that is not necessarily 16-byte aligned.
+
+    The upstream assembly filter discards alignment directives. An aligned SSE
+    load of a compiler-generated constant can therefore fault inside ShellCore.
+    Compile only the injected ShellCore translation unit without SSE, and fail
+    the build if vector registers nevertheless appear in the generated assembly.
+    """
+    build_script = repo_dir / "host/shellcode_build.sh"
+    replace_exact(
+        build_script,
+        'compile_asm $PS4_PAYLOAD_SDK/bin/orbis-clang++ shellcode/shellcore.cpp _ps4 -O2',
+        '''# The injected cave and its constants are not guaranteed to be 16-byte aligned.
+# shellcode_gen strips .p2align, so aligned SIMD loads can SIGBUS in ShellCore.
+(
+    # compile_asm pipes the compiler output into awk.
+    set -eo pipefail
+    compile_asm $PS4_PAYLOAD_SDK/bin/orbis-clang++ shellcode/shellcore.cpp _ps4 "-O2 -mno-sse -mno-sse2"
+    if [[ ! -s shellcore_ps4.txt ]]; then
+        echo "ERROR: ShellCore assembly is missing or empty" >&2
+        exit 1
+    fi
+    if grep -Ein '(^|[^[:alnum:]_])([xyz]mm[0-9]+)([^[:alnum:]_]|$)' shellcore_ps4.txt; then
+        echo "ERROR: ShellCore shellcode contains SIMD registers; refusing unsafe build" >&2
+        exit 1
+    elif [[ $? -ne 1 ]]; then
+        exit 1
+    fi
+)''',
+        label="禁止未对齐 ShellCore 常量的 SIMD 访问",
+    )
+
+
 def apply_patches(repo_dir: Path) -> None:
     web_cpp = repo_dir / "patch-web/main.cpp"
     if not web_cpp.exists():
@@ -1610,6 +1643,7 @@ static std::string he_note(const std::string& s)
 
     add_installed_games_and_version_ui(web_cpp)
     add_videoout_allowlist(repo_dir, web_cpp)
+    harden_shellcore_codegen(repo_dir)
 
     # 4. WebUI 界面文案汉化
     single_replacements = [
