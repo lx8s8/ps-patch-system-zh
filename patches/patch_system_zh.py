@@ -1501,6 +1501,185 @@ def harden_shellcore_codegen(repo_dir: Path) -> None:
     )
 
 
+def optimize_elf_startup(repo_dir: Path) -> None:
+    """Start the bundle before refreshing its backup and record monotonic timings."""
+    assets = Path(__file__).parent
+    copyfile(assets / "elf_backup.hpp", repo_dir / "patch-bundle-loader/elf_backup.hpp")
+    copyfile(assets / "elf_startup_timing.h", repo_dir / "shared/elf_startup_timing.h")
+
+    loader = repo_dir / "patch-bundle-loader/main.cpp"
+    replace_exact(
+        loader,
+        '#include "../patch-bundle/utils.hpp"',
+        '#include "../patch-bundle/utils.hpp"\n#include "../shared/elf_startup_timing.h"\n#include "elf_backup.hpp"',
+        label="加载器启动计时与备份",
+    )
+    replace_exact(
+        loader,
+        "int main()\n{\n    signal",
+        "int main()\n{\n    const auto start_ms = elf_startup_now_ms();\n    signal",
+        label="记录压缩 ELF 开始执行",
+    )
+    replace_exact(
+        loader,
+        """        size_t r = 0;
+        func_ret_fmt(r = FL2_decompress(decompress_mem, decompress_size, patch_bundle_elf_data, patch_bundle_elf_len), "%ld");
+        if (r == decompress_size)
+        {
+            create_default_folders();
+            const int write_res = write_file(LOCAL_PATCH, decompress_mem, decompress_size);
+            const bool write_okay = write_res == 0;
+            char write_buf[32 + 1] = {};
+            if (!write_okay)
+            {
+                snprintf(write_buf, _countof_1(write_buf), " (returned %d)", write_res);
+            }
+            notify("write local copy to %s is %s%s\\n", LOCAL_PATCH, write_okay ? "okay" : "failed", write_buf);
+            printf("FL2_decompress for %s okay!\\n", bp);""",
+        """        size_t r = 0;
+        const auto decode_start_ms = elf_startup_now_ms();
+        func_ret_fmt(r = FL2_decompress(decompress_mem, decompress_size, patch_bundle_elf_data, patch_bundle_elf_len), "%ld");
+        const auto decode_end_ms = elf_startup_now_ms();
+        if (r == decompress_size)
+        {""",
+        label="移除启动前的备份写入",
+    )
+    replace_exact(
+        loader,
+        """            int pid = 0;
+            func_ret(pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)decompress_mem, decompress_size));
+            print_load_const(notify, bp, pid, decompress_size);
+            free(decompress_mem);
+            return 0;
+        }
+        return -(__LINE__);""",
+        """            const auto spawn_start_ms = elf_startup_now_ms();
+            const int pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)decompress_mem, decompress_size);
+            const auto spawn_end_ms = elf_startup_now_ms();
+            print_load_const(notify, bp, pid, decompress_size);
+
+            // Refresh the optional backup once the bundle has been started.
+            const auto backup_start_ms = elf_startup_now_ms();
+            const char* backup = "failed";
+            if (mkdirs(LOCAL_PATCH) == SUCCESS || access(BIN_DIR, F_OK) == 0)
+            {
+                backup = save_elf_backup(LOCAL_PATCH, (const uint8_t*)decompress_mem, decompress_size);
+            }
+            const auto backup_end_ms = elf_startup_now_ms();
+            evlog("[elf-startup] loader pid=%d bundle_pid=%d start_ms=%lld decode_ms=%lld "
+                  "spawn_ms=%lld bundle_spawned_at_ms=%lld backup=%s backup_ms=%lld",
+                  getpid(), pid, start_ms, elf_startup_elapsed_ms(decode_start_ms, decode_end_ms),
+                  elf_startup_elapsed_ms(spawn_start_ms, spawn_end_ms), spawn_end_ms, backup,
+                  elf_startup_elapsed_ms(backup_start_ms, backup_end_ms));
+            free(decompress_mem);
+            return 0;
+        }
+        evlog("[elf-startup] loader pid=%d decode_failed start_ms=%lld decode_ms=%lld",
+              getpid(), start_ms, elf_startup_elapsed_ms(decode_start_ms, decode_end_ms));
+        free(decompress_mem);
+        return -(__LINE__);""",
+        label="启动主包后更新备份并记录耗时",
+    )
+
+    bundle = repo_dir / "patch-bundle/main.cpp"
+    replace_exact(
+        bundle,
+        '#include "utils.hpp"',
+        '#include "utils.hpp"\n#include "../shared/elf_startup_timing.h"',
+        label="主包启动计时头文件",
+    )
+    replace_exact(
+        bundle,
+        "int main()\n{\n    signal",
+        "int main()\n{\n    const auto start_ms = elf_startup_now_ms();\n    signal",
+        label="记录主包开始执行",
+    )
+    replace_exact(
+        bundle,
+        """    argv[0] = basename(patch_server_elf_path);
+    func_ret(pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)patch_server_elf_data, sizeof(patch_server_elf_data)));
+    print_load_constexpr(printf, argv[0], pid, sizeof(patch_server_elf_data));
+    argv[0] = basename(patch_elf_path);
+    func_ret(pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)patch_elf_data, sizeof(patch_elf_data)));
+    print_load_constexpr(printf, argv[0], pid, sizeof(patch_elf_data));""",
+        """    argv[0] = basename(patch_server_elf_path);
+    const auto server_start_ms = elf_startup_now_ms();
+    func_ret(pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)patch_server_elf_data, sizeof(patch_server_elf_data)));
+    const auto server_end_ms = elf_startup_now_ms();
+    const int server_pid = pid;
+    print_load_constexpr(printf, argv[0], pid, sizeof(patch_server_elf_data));
+    argv[0] = basename(patch_elf_path);
+    const auto patch_start_ms = elf_startup_now_ms();
+    func_ret(pid = elfldr_spawn(console_fd, (char* const*)argv, (uint8_t*)patch_elf_data, sizeof(patch_elf_data)));
+    const auto patch_end_ms = elf_startup_now_ms();
+    const int patch_pid = pid;
+    print_load_constexpr(printf, argv[0], pid, sizeof(patch_elf_data));""",
+        label="记录主包的补丁组件启动",
+    )
+    replace_exact(
+        bundle,
+        """    print_load_constexpr(printf, argv[0], pid, sizeof(patch_web_elf_data));
+    return 0;""",
+        """    print_load_constexpr(printf, argv[0], pid, sizeof(patch_web_elf_data));
+    evlog("[elf-startup] bundle pid=%d start_ms=%lld prepare_ms=%lld server_pid=%d "
+          "server_spawn_ms=%lld patch_pid=%d patch_spawn_ms=%lld",
+          getpid(), start_ms, elf_startup_elapsed_ms(start_ms, server_start_ms), server_pid,
+          elf_startup_elapsed_ms(server_start_ms, server_end_ms), patch_pid,
+          elf_startup_elapsed_ms(patch_start_ms, patch_end_ms));
+    return 0;""",
+        label="记录主包启动摘要",
+    )
+
+    patch_main = repo_dir / "patch/main.cpp"
+    replace_exact(
+        patch_main,
+        '#include "../shared/stringid.hpp"',
+        '#include "../shared/stringid.hpp"\n#include "../shared/elf_startup_timing.h"',
+        label="补丁初始化计时头文件",
+    )
+    replace_exact(
+        patch_main,
+        "int main(void)\n{\n#if",
+        "int main(void)\n{\n    const auto start_ms = elf_startup_now_ms();\n#if",
+        label="记录补丁初始化开始",
+    )
+    replace_exact(
+        patch_main,
+        """    func_ret(patch_apps());
+    if (is_ps4)
+    {
+        func_ret(hide_apps("/system_data/priv/mms/app.db"));
+    }
+    return 0;""",
+        """    const int patch_result = patch_apps();
+    func_ret(patch_result);
+    if (is_ps4)
+    {
+        func_ret(hide_apps("/system_data/priv/mms/app.db"));
+    }
+    const auto done_ms = elf_startup_now_ms();
+    evlog("[elf-startup] patch-init pid=%d result=%d start_ms=%lld done_ms=%lld init_ms=%lld",
+          getpid(), patch_result, start_ms, done_ms, elf_startup_elapsed_ms(start_ms, done_ms));
+    return 0;""",
+        label="记录补丁初始化结束",
+    )
+
+    server = repo_dir / "patch-server/server_thread.cpp"
+    replace_exact(
+        server,
+        '#include "../shared/evlog.h"',
+        '#include "../shared/elf_startup_timing.h"',
+        label="补丁服务监听计时头文件",
+    )
+    replace_exact(
+        server,
+        '        evlog("server: listening on port %d", SERVER_PORT);',
+        '''        evlog("server: listening on port %d [elf-startup] pid=%d at_ms=%lld",
+              SERVER_PORT, getpid(), elf_startup_now_ms());''',
+        label="记录补丁服务开始监听",
+    )
+
+
 def apply_patches(repo_dir: Path) -> None:
     web_cpp = repo_dir / "patch-web/main.cpp"
     if not web_cpp.exists():
@@ -1644,6 +1823,7 @@ static std::string he_note(const std::string& s)
     add_installed_games_and_version_ui(web_cpp)
     add_videoout_allowlist(repo_dir, web_cpp)
     harden_shellcore_codegen(repo_dir)
+    optimize_elf_startup(repo_dir)
 
     # 4. WebUI 界面文案汉化
     single_replacements = [
