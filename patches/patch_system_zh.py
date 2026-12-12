@@ -1680,6 +1680,161 @@ def optimize_elf_startup(repo_dir: Path) -> None:
     )
 
 
+def reduce_elf_startup_wait(repo_dir: Path) -> None:
+    """Avoid internal startup handshakes and prioritize a verified metadata cache."""
+    process_hook = repo_dir / "host/shellcode/shellcore_onNewProcess.cpp"
+    replace_exact(
+        process_hook,
+        '        case sid("payload.elf"):  // PS5',
+        """        // The bundle starts these components before its game patch service is ready.
+        case sid("patch-server.elf"):
+        case sid("patch.elf"):
+        case sid("patch-web.elf"):
+        case sid("payload.elf"):  // PS5""",
+        label="内部组件启动不等待游戏补丁服务",
+    )
+
+    init = repo_dir / "patch/patch_shellcore.c"
+    replace_exact(
+        init,
+        '#include "../shared/memory.h"',
+        '#include "../shared/memory.h"\n#include "../shared/elf_startup_timing.h"',
+        label="补丁初始化分段计时",
+    )
+    replace_all_exact(
+        init,
+        " = pid_chunk_scan(pid,",
+        " = timed_startup_scan(pid,",
+        required=True,
+        label="测量初始化原有扫描",
+    )
+    replace_exact(
+        init,
+        "extern bool is_ps4;",
+        """extern bool is_ps4;
+
+static unsigned startup_scan_count;
+static long long startup_scan_ms;
+static bool startup_metadata_cache_first;
+
+static uintptr_t timed_startup_scan(pid_t pid, uintptr_t base, uintptr_t size,
+                                    const char* pattern, size_t offset)
+{
+    const long long begin = elf_startup_now_ms();
+    const uintptr_t result = pid_chunk_scan(
+        pid, base, size, pattern, offset);
+    const long long elapsed = elf_startup_elapsed_ms(begin, elf_startup_now_ms());
+    ++startup_scan_count;
+    if (elapsed >= 0)
+    {
+        startup_scan_ms += elapsed;
+    }
+    return result;
+}""",
+        label="统计扫描次数和耗时",
+    )
+    replace_exact(
+        init,
+        "static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* obj, const pid_t pid)",
+        """static bool metadata_cache_matches(pid_t pid, uintptr_t base, size_t size,
+                                   uintptr_t address, const char* pattern, size_t offset)
+{
+    uint8_t window[128];
+    if (address < offset || address >= size || offset >= sizeof(window))
+    {
+        return false;
+    }
+    const uintptr_t position = address - offset;
+    const size_t remaining = size - position;
+    const size_t length = remaining < sizeof(window) ? remaining : sizeof(window);
+    return userland_copyout(pid, base + position, window, length) == 0 &&
+           PatternScan(window, length, pattern, offset) == (uintptr_t)(window + offset);
+}
+
+static void patchGetAppInfoSfo(patch_frame_context* frame, const dynlib_info* obj, const pid_t pid)""",
+        label="用短窗口确认游戏元数据缓存是否匹配",
+    )
+    replace_exact(
+        init,
+        """    const struct sfo_pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
+    const size_t pattern_count = is_ps4 ? _countof(ps4_patterns) : _countof(ps5_patterns);
+
+    for (size_t idx = 0; idx < pattern_count; idx++)""",
+        """    const struct sfo_pattern_entry* patterns = is_ps4 ? ps4_patterns : ps5_patterns;
+    const size_t pattern_count = is_ps4 ? _countof(ps4_patterns) : _countof(ps5_patterns);
+
+    // A later firmware variant can already have a usable cache. Check it before
+    // scanning the entire image for each earlier variant.
+    for (size_t idx = 0; idx < pattern_count; ++idx)
+    {
+        const struct sfo_pattern_entry* candidate = &patterns[idx];
+        gen_backup_path(FUNC_N(0), candidate->pattern, candidate->offset, patch_buf, sizeof(patch_buf));
+        if (read_backup_from_disk(patch_buf, &sfo_backup, sizeof(sfo_backup)) != 0 ||
+            sfo_backup.addr == 0 || sfo_backup.bytes[0] != 0xe8 ||
+            mapsize < sizeof(sfo_backup.bytes) || sfo_backup.addr > mapsize - sizeof(sfo_backup.bytes) ||
+            !metadata_cache_matches(pid, mapbase, mapsize, sfo_backup.addr, candidate->pattern, candidate->offset))
+        {
+            continue;
+        }
+        const uintptr_t address = mapbase + sfo_backup.addr;
+        if (userland_copyin(pid, sfo_backup.bytes, address, sizeof(sfo_backup.bytes)) == 0)
+        {
+            call_to_getappinfo = address;
+            is_new_fw_ps5 = candidate->four_args;
+            startup_metadata_cache_first = true;
+            break;
+        }
+    }
+    if (!call_to_getappinfo)
+    {
+        memset(patch_buf, 0, sizeof(patch_buf));
+        memset(&sfo_backup, 0, sizeof(sfo_backup));
+    }
+
+    for (size_t idx = 0; !call_to_getappinfo && idx < pattern_count; idx++)""",
+        label="先用通过验证的元数据缓存，再走原有查找",
+    )
+    replace_exact(
+        init,
+        """void patchShellcore(const pid_t pid)
+{
+    debugf("shellcore pid %d\\n", pid);""",
+        """void patchShellcore(const pid_t pid)
+{
+    const long long begin_ms = elf_startup_now_ms();
+    long long process_setup_ms = -1;
+    long long metadata_setup_ms = -1;
+    startup_scan_count = 0;
+    startup_scan_ms = 0;
+    startup_metadata_cache_first = false;
+    debugf("shellcore pid %d\\n", pid);""",
+        label="记录 ShellCore 初始化起点",
+    )
+    replace_exact(
+        init,
+        """        patchOnNewProcess(&f, &obj, pid);
+        patchGetAppInfoSfo(&f, &obj, pid);
+    }
+    func_ret(kill(pid, SIGCONT));
+}""",
+        """        const long long process_start_ms = elf_startup_now_ms();
+        patchOnNewProcess(&f, &obj, pid);
+        const long long metadata_start_ms = elf_startup_now_ms();
+        patchGetAppInfoSfo(&f, &obj, pid);
+        process_setup_ms = elf_startup_elapsed_ms(process_start_ms, metadata_start_ms);
+        metadata_setup_ms = elf_startup_elapsed_ms(metadata_start_ms, elf_startup_now_ms());
+    }
+    func_ret(kill(pid, SIGCONT));
+    evlog("[elf-startup] init-detail pid=%d total_ms=%lld process_setup_ms=%lld "
+          "metadata_ms=%lld scans=%u scan_ms=%lld metadata_cache=%s",
+          getpid(), elf_startup_elapsed_ms(begin_ms, elf_startup_now_ms()), process_setup_ms,
+          metadata_setup_ms, startup_scan_count, startup_scan_ms,
+          startup_metadata_cache_first ? "verified" : "fallback");
+}""",
+        label="恢复 ShellCore 后写入初始化耗时",
+    )
+
+
 def apply_patches(repo_dir: Path) -> None:
     web_cpp = repo_dir / "patch-web/main.cpp"
     if not web_cpp.exists():
@@ -1824,6 +1979,7 @@ static std::string he_note(const std::string& s)
     add_videoout_allowlist(repo_dir, web_cpp)
     harden_shellcore_codegen(repo_dir)
     optimize_elf_startup(repo_dir)
+    reduce_elf_startup_wait(repo_dir)
 
     # 4. WebUI 界面文案汉化
     single_replacements = [
