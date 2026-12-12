@@ -191,6 +191,10 @@ jobs:
         with:
           path: self
 
+      - name: 运行补丁脚本测试
+        working-directory: self
+        run: python3 -m unittest discover -s tests -v
+
       - name: Checkout 上游 ps-patch-system
         uses: actions/checkout@v4
         with:
@@ -271,10 +275,23 @@ jobs:
           "$PS5_PAYLOAD_SDK/bin/prospero-cmake" -B "$b" -DCMAKE_VERBOSE_MAKEFILE=OFF --fresh
           "$PS5_PAYLOAD_SDK/bin/prospero-cmake" --build "$b" -j "$(nproc)"
 
+      - name: 检查 PS4/PS5 ELF 产物
+        working-directory: upstream
+        run: |
+          for elf in \
+            build_ps4/patch-bundle/patch-bundle-orbis.elf \
+            build_ps5/patch-bundle/patch-bundle-prospero.elf \
+            build_ps4/patch-bundle-loader/patch-bundle-loader-orbis.elf \
+            build_ps5/patch-bundle-loader/patch-bundle-loader-prospero.elf; do
+            test -s "$elf"
+            file "$elf" | grep -F 'ELF 64-bit'
+          done
+
       - name: 上传汉化版 ELF 产物
         uses: actions/upload-artifact@v4
         with:
           name: zh-payloads
+          if-no-files-found: error
           path: |
             upstream/build_ps4/patch-bundle/patch-bundle-orbis.elf
             upstream/build_ps5/patch-bundle/patch-bundle-prospero.elf
@@ -424,6 +441,13 @@ jobs:
           EOF
 
           {
+            if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+              RELEASE_NOTE=$(git log -1 --format='%(trailers:key=Release-note,valueonly,unfold=true)' "$GITHUB_SHA")
+              if [ -n "$RELEASE_NOTE" ]; then
+                printf '## 本次更新\n\n%s\n\n' "$RELEASE_NOTE"
+              fi
+            fi
+
             if [ -f xml_summary.txt ]; then
               echo "## 补丁包统计"
               cat xml_summary.txt
