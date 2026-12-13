@@ -22,11 +22,23 @@
 
 | 下载项 | 适用场景 | 永久最新直链 |
 | :--- | :--- | :--- |
+| **[尼尔：机械纪元 · 港版 1.04](https://github.com/lx8s8/NeoEnabler-zh/blob/main/xml-zh/CUSA06592.xml)** | 标准版与整合包共用 1440p、1620p、1800p，包含离线结局 E | [下载 CUSA06592.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/CUSA06592.xml) |
 | **`PPSA38500.xml`** | 适用于 VI-Patch 支持的最新 GTA VI 游戏版本，可下载单文件直接覆盖 | [下载最新 PPSA38500.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/PPSA38500.xml) |
 | **`vi-patch-zh.zip`** | 包含可直接安装的多版本 XML，以及 `<游戏版本>/PPSA38500.xml` 单版本目录 | [下载最新 vi-patch-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/vi-patch-zh.zip) |
 | **`patch1-zh.zip`** | 首次安装或全量更新。GTA VI 部分采用 VI-Patch 支持的最新游戏版本 | [下载最新 patch1-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch1-zh.zip) |
 | **PS5 汉化 Payload** | PS5 注入用（压缩加载版 / 未压缩备用） | [loader-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-prospero.elf) / [bundle-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-prospero.elf) |
 | **PS4 汉化 Payload** | PS4 注入用（压缩加载版 / 未压缩备用） | [loader-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-orbis.elf) / [bundle-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-orbis.elf) |
+
+全量包已合并 [NeoEnabler 中文 XML](https://github.com/lx8s8/NeoEnabler-zh/tree/main/xml-zh)，覆盖 51 款游戏、180 个游戏 ID。分辨率选项的 Pro、8 GiB 和 120 Hz 要求以各档说明为准。
+
+## 尼尔：机械纪元 · 港版 CUSA06592
+
+| 安装方式 | 版本识别 | 三档验证情况 |
+| --- | --- | --- |
+| 标准版 1.04 | 游戏或更新版本为 1.04 | 可匹配，原版程序待实机验证 |
+| 整合包 1.04 | 界面可能显示 1.00，元数据 `VERSION` 为 01.04 | PS5 Pro 空间站短测通过，战斗和长时间运行待验证 |
+
+备份同名文件后，把独立 XML 放入 `/data/user/patches/xml_orbis/`，也可直接使用全量包。用 Pro 模式，每次只选一档，切换后彻底退出并重启游戏。仅检测到 1.00 时不加载三档。
 
 ## 使用方法
 

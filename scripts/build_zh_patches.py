@@ -39,6 +39,8 @@ VI_PATCH_TAG = os.environ.get("VI_PATCH_TAG", "latest").strip() or "latest"
 VI_PATCH_SOURCE_JSON = os.environ.get("VI_PATCH_SOURCE_JSON", "").strip()
 VI_TITLE_ID = "PPSA38500"
 VI_XML_FILENAME = f"{VI_TITLE_ID}.xml"
+NIER_ID = "CUSA06592"
+NEO_COMMIT = "a2da17dc746eea4f709f72386884d47ccbc20ded"
 VI_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)+$")
 VI_PATH_VERSION_PATTERN = re.compile(r"(?:^|[^0-9])v?([0-9]+(?:\.[0-9]+)+)(?:[^0-9]|$)", re.IGNORECASE)
 MAX_NESTED_ZIP_DEPTH = 2
@@ -901,6 +903,60 @@ def combine_vi_documents(documents: list[bytes]) -> bytes:
     return serialize_patch_document(title_ids, metadatas)
 
 
+def load_neo_xml() -> dict[str, bytes]:
+    """从固定提交只读提取中文 XML。地区 ID 来自 TitleID，不按相似游戏名跨区复制。"""
+    raw = http_get(f"https://codeload.github.com/lx8s8/NeoEnabler-zh/zip/{NEO_COMMIT}")
+    result: dict[str, bytes] = {}
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        for info in zf.infolist():
+            path = PurePosixPath(info.filename)
+            if len(path.parts) != 3 or path.parent.name != "xml-zh" or path.suffix != ".xml":
+                continue
+            if info.file_size > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError(f"XML 过大 {path}")
+            content = zf.read(info)
+            root = ET.fromstring(content)
+            ids = [node.text or "" for node in root.findall("TitleID/ID")]
+            if not ids or not root.findall("Metadata"):
+                raise ValueError(f"缺少游戏 ID 或补丁 {path}")
+            for tid in ids:
+                if not re.fullmatch(r"CUS[AB][0-9]{5}", tid) or tid in result:
+                    raise ValueError(f"游戏 ID 错误或重复 {tid}，文件 {path}")
+                result[tid] = content
+    if len(result) != 180 or NIER_ID not in result:
+        raise ValueError(f"NeoEnabler 中文目录不完整，读取到 {len(result)} 个游戏 ID")
+    return result
+
+
+def merge_neo_xml(tid: str, existing: bytes | None, addition: bytes) -> bytes:
+    """合并中文条目，已有同版本同内容优先保留原译名及开关标识。"""
+    src = ET.fromstring(addition)
+    if tid not in [n.text for n in src.findall("TitleID/ID")]:
+        raise ValueError(f"NeoEnabler XML 不适用于 {tid}")
+    target = ET.fromstring(existing) if existing else None
+    items = target.findall("Metadata") if target is not None else []
+    for meta in src.findall("Metadata"):
+        name, version, elf, lines = metadata_dedup_key(meta)
+        for old in items:
+            old_name, old_ver, old_elf, old_lines = metadata_dedup_key(old)
+            if (version, elf) != (old_ver, old_elf):
+                continue
+            if old_lines != lines:
+                if old_name == name and old.get("Title") == meta.get("Title"):
+                    raise ValueError(f"同名补丁指令冲突 {tid} {version} {name}")
+                continue
+            # 部分游戏的 60 和 120 帧共用指令，120 Hz 输出仍需独立开关。
+            needs = meta.get("NeoRequires", "")
+            if "120hz" in needs and "120" not in old_name and "120hz" not in old.get("NeoRequires", ""):
+                continue
+            if needs:
+                old.set("NeoRequires", needs)
+            break
+        else:
+            items.append(meta)
+    return serialize_patch_document([tid], items)
+
+
 def build_all() -> None:
     verify_translation = os.environ.get("VERIFY_TRANSLATION_API") == "true"
     if verify_translation:
@@ -993,6 +1049,12 @@ def build_all() -> None:
         else:
             files[path] = serialized
 
+    # 中文 NeoEnabler XML 已在源仓库完成翻译，不经模型重译。
+    neo = load_neo_xml()
+    for tid, addition in neo.items():
+        path = f"patches/xml_orbis/{tid}.xml"
+        files[path] = merge_neo_xml(tid, files.get(path), addition)
+    nier_path = f"patches/xml_orbis/{NIER_ID}.xml"
     latest_vi_xml = vi_files[f"{latest_vi_version}/{VI_XML_FILENAME}"]
     vi_install_path = f"patches/xml_prospero/{VI_XML_FILENAME}"
     files[vi_install_path] = latest_vi_xml
@@ -1021,6 +1083,7 @@ def build_all() -> None:
 
     # 8. 打包生成全量包 dist/patch1-zh.zip，并单独导出 VI-Patch 独立包与裸 XML（方便日常单更）
     DIST_DIR.mkdir(parents=True, exist_ok=True)
+    (DIST_DIR / f"{NIER_ID}.xml").write_bytes(files[nier_path])
     out_zip = DIST_DIR / "patch1-zh.zip"
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
         for path in sorted(files):
@@ -1047,6 +1110,7 @@ def build_all() -> None:
 
     summary = (
         f"- 构建时间：`{now_str}`\n"
+        f"- 已合入 NeoEnabler 中文 XML，覆盖 {len(neo)} 个游戏 ID，含港版《尼尔》1.04 三档。\n"
         f"- 全量包 XML 总数：**{sum(dir_counts.values())}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
         f"`xml_prospero`: {dir_counts.get('patches/xml_prospero', 0)}，`xml`: {dir_counts.get('patches/xml', 0)}）\n"
         f"- VI-Patch 独立包包含版本：`{', '.join(vi_versions)}`，可安装 `{vi_install_path}` 同时载入这些版本\n"

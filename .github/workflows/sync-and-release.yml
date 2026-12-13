@@ -329,6 +329,7 @@ jobs:
           name: zh-xml-pack
           path: |
             dist/patch1-zh.zip
+            dist/CUSA06592.xml
             dist/vi-patch-zh.zip
             dist/vi-patch-xml/*.xml
             dist/xml_summary.txt
@@ -373,6 +374,7 @@ jobs:
 
           # 收集本次新打的全量 XML 包、VI-Patch 独立包与裸 XML、摘要及词典更新
           find release-staging -type f -name 'patch1-zh.zip' -exec cp {} final-assets/ \;
+          find release-staging -type f -name 'CUSA06592.xml' -exec cp {} final-assets/ \;
           find release-staging -type f -name 'vi-patch-zh.zip' -exec cp {} final-assets/ \;
           find release-staging -type f -path '*/vi-patch-xml/*.xml' -exec cp {} final-assets/ \;
           find release-staging -type f -name 'xml_summary.txt' -exec cp {} ./xml_summary.txt \;
@@ -380,7 +382,7 @@ jobs:
 
           # 防呆断言：本次构建成功但未收集到产物则直接中断
           if [ "${{ needs.build-xml-pack.result }}" = "success" ]; then
-            for asset in patch1-zh.zip vi-patch-zh.zip PPSA38500.xml; do
+            for asset in patch1-zh.zip CUSA06592.xml vi-patch-zh.zip PPSA38500.xml; do
               if [ ! -f "final-assets/$asset" ]; then
                 echo "::error::未在 release-staging 中找到 $asset"
                 exit 1
@@ -456,6 +458,7 @@ jobs:
 
             cat <<'EOF'
           ## 按需下载说明
+          - **尼尔：机械纪元 · 港版 1.04** 下载 `CUSA06592.xml`，备份同名文件后放入 `/data/user/patches/xml_orbis/`。标准版和元数据识别为 1.04 的整合包共用 1440p、1620p、1800p 三档，每次只开一档。整合包已在 PS5 Pro 短测，标准版待实测。
           - **仅更新 GTA VI (VI-Patch)**：从 **`vi-patch-zh.zip`** 取出 `patches/xml_prospero/PPSA38500.xml`，上传到主机 `/data/user/patches/xml_prospero/`。该文件包含所有收录版本，WebUI 会优先展开与本机游戏匹配的版本。ZIP 中的版本目录和带版本号的 XML 附件可用于单版本安装。
           - **首次安装 / 全量更新所有游戏补丁**：
             下载并解压 **`patch1-zh.zip`**，将 `patches/` 下的 `xml_orbis`（PS4）或 `xml_prospero`（PS5）上传至主机 `/data/user/patches/`。全量包与不带版本号的 `PPSA38500.xml` 附件均采用 VI-Patch 支持的最新游戏版本。

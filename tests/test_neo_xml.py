@@ -1,0 +1,76 @@
+"""Offline checks for per-region NeoEnabler entries and release files."""
+import io
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+from zipfile import ZipFile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import build_zh_patches as mod
+
+
+def sample(tid, name, *, mode="", value="1", version="01.04,1.04"):
+    root = ET.Element("Patch")
+    ET.SubElement(ET.SubElement(root, "TitleID"), "ID").text = tid
+    m = ET.SubElement(root, "Metadata", Title="示例", Name=name, AppVer=version, AppElf="eboot.bin")
+    if mode:
+        m.set("NeoRequires", mode)
+    ET.SubElement(ET.SubElement(m, "PatchList"), "Line", Type="bytes", Value=value)
+    return ET.tostring(root)
+
+
+class NeoCatalogTests(unittest.TestCase):
+    def test_preserve_existing_translation_and_bytecode(self):
+        tid = mod.NIER_ID
+        before = sample(tid, "旧名称")
+        translated = sample(tid, "新名称")
+        merged = mod.merge_neo_xml(tid, before, translated)
+        self.assertEqual(ET.fromstring(merged).find("Metadata").get("Name"), "旧名称")
+        self.assertEqual(mod.patch_list_signature(ET.fromstring(merged)),
+                         mod.patch_list_signature(ET.fromstring(before)))
+        self.assertEqual(mod.merge_neo_xml(tid, merged, translated), merged)
+        with self.assertRaises(ValueError):
+            mod.merge_neo_xml("CUSA04480", before, translated)
+        with self.assertRaises(ValueError):
+            mod.merge_neo_xml(tid, before, sample(tid, "旧名称", value="2"))
+
+    def test_distinct_120hz_switch(self):
+        tid = "CUSA02152"
+        extra = sample(tid, "解锁 120 FPS", mode="120hz")
+        merged = mod.merge_neo_xml(tid, sample(tid, "解锁 60 FPS"), extra)
+        items = ET.fromstring(merged).findall("Metadata")
+        self.assertEqual([m.get("NeoRequires") for m in items], [None, "120hz"])
+        self.assertEqual(merged, mod.merge_neo_xml(tid, merged, extra))
+
+    def test_catalog_keeps_only_declared_ids(self):
+        content = io.BytesIO()
+        with ZipFile(content, "w") as zf:
+            zf.writestr("repo/xml/original.xml", b"ignored")
+            for tid in [mod.NIER_ID] + [f"CUSA{i:05d}" for i in range(179)]:
+                zf.writestr(f"repo/xml-zh/{tid}.xml", sample(tid, "测试"))
+        with patch.object(mod, "http_get", return_value=content.getvalue()):
+            self.assertEqual(len(mod.load_neo_xml()), 180)
+
+    def test_export_matches_full_pack(self):
+        tid = mod.NIER_ID
+        key = f"patches/xml_orbis/{tid}.xml"
+        offline = sample(tid, "离线结局", version="mask")
+        neo = {tid: sample(tid, "1440p 测试", mode="pro", value="2")}
+        vi = {"01.00": sample(mod.VI_TITLE_ID, "示例")}
+        def base(_url, files):
+            files[key] = offline
+        with TemporaryDirectory() as tmp, patch.object(mod, "DIST_DIR", Path(tmp)), \
+                patch.object(mod, "load_zip_into_map", base), \
+                patch.object(mod, "load_vi_patches", return_value=vi), \
+                patch.object(mod, "load_neo_xml", return_value=neo), \
+                patch.object(mod, "translate_batch", return_value={}), \
+                patch.dict(mod.os.environ, {"VERIFY_TRANSLATION_API": "false"}):
+            mod.build_all()
+            with ZipFile(Path(tmp, "patch1-zh.zip")) as z:
+                data = z.read(key)
+            self.assertEqual(Path(tmp, tid + ".xml").read_bytes(), data)
+            self.assertEqual([m.get("AppVer") for m in ET.fromstring(data).findall("Metadata")],
+                             ["mask", "01.04,1.04"])
