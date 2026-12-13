@@ -1,4 +1,6 @@
 """Offline checks for per-region NeoEnabler entries and release files."""
+import hashlib
+import json
 import io
 from pathlib import Path
 import sys
@@ -45,14 +47,45 @@ class NeoCatalogTests(unittest.TestCase):
         self.assertEqual([m.get("NeoRequires") for m in items], [None, "120hz"])
         self.assertEqual(merged, mod.merge_neo_xml(tid, merged, extra))
 
-    def test_catalog_keeps_only_declared_ids(self):
+    def catalog(self, count, omit=None, corrupt=False):
         content = io.BytesIO()
         with ZipFile(content, "w") as zf:
             zf.writestr("repo/xml/original.xml", b"ignored")
-            for tid in list(mod.STANDALONE_IDS) + [f"CUSA{i:05d}" for i in range(179)]:
-                zf.writestr(f"repo/xml-zh/{tid}.xml", sample(tid, "测试"))
-        with patch.object(mod, "http_get", return_value=content.getvalue()):
-            self.assertEqual(len(mod.load_neo_xml()), 181)
+            files = dict(mod.PROTECTED)
+            files.update({f"CUSA{i:05d}": "01.01" for i in range(count)})
+            index = []
+            for tid, version in files.items():
+                if tid == omit:
+                    continue
+                data = sample(tid, "测试", version=version, mode="pro")
+                sha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+                url = f"https://raw.githubusercontent.com/{mod.NEO_REPO}/main/xml-zh/{tid}.xml"
+                index.append({"download_url": url, "sha": sha})
+                zf.writestr(f"repo/xml-zh/{tid}.xml", data)
+            if corrupt:
+                index[0]["sha"] = "0"*40
+            zf.writestr("repo/assets/xml-zh-index.json", json.dumps(index))
+        with patch.object(mod, "http_get", return_value=content.getvalue()), \
+                patch.object(mod, "NEO_COMMIT", "a"*40):
+            return mod.load_neo_xml()
+
+    def test_catalog_expands_without_editing_a_counter(self):
+        with patch.object(mod, "NEO_TREE", ""):
+            self.assertEqual(len(self.catalog(190)), 193)
+            self.assertEqual(len(self.catalog(5)), 8)
+            with self.assertRaisesRegex(ValueError, "中文目录与索引"):
+                self.catalog(3, corrupt=True)
+            for tid in mod.PROTECTED:
+                with self.assertRaisesRegex(ValueError, tid):
+                    self.catalog(3, omit=tid)
+        with patch.object(mod, "NEO_TREE", "a"*40):
+            with self.assertRaisesRegex(ValueError, "巡检版本"):
+                self.catalog(3)
+
+    def test_custom_label_wins_when_upstream_adds_identical_code(self):
+        newer = sample(mod.NIER_ID, "港版测试", mode="pro")
+        out = mod.merge_neo_xml(mod.NIER_ID, sample(mod.NIER_ID, "上游名称"), newer)
+        self.assertEqual([m.get("Name") for m in ET.fromstring(out).findall("Metadata")], ["港版测试"])
 
     def test_export_matches_full_pack(self):
         tid = mod.NIER_ID

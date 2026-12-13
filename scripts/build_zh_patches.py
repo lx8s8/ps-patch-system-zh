@@ -13,6 +13,7 @@ import argparse
 from collections import Counter
 import copy
 from datetime import datetime, timezone
+import hashlib
 import http.client
 import io
 import json
@@ -42,7 +43,10 @@ VI_XML_FILENAME = f"{VI_TITLE_ID}.xml"
 NIER_ID = "CUSA06592"
 DRAKE_ID = "CUSA01399"
 STANDALONE_IDS = (NIER_ID, DRAKE_ID)
-NEO_COMMIT = "ecf6c22a9a30fae9d610475ffb0ea0e400abddf2"
+NEO_REPO = "lx8s8/NeoEnabler-zh"
+NEO_COMMIT = os.environ.get("NEO_COMMIT", "")
+NEO_TREE = os.environ.get("NEO_TREE", "")
+PROTECTED = {"CUSA03023": "01.10", NIER_ID: "01.04", DRAKE_ID: "01.02"}
 VI_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)+$")
 VI_PATH_VERSION_PATTERN = re.compile(r"(?:^|[^0-9])v?([0-9]+(?:\.[0-9]+)+)(?:[^0-9]|$)", re.IGNORECASE)
 MAX_NESTED_ZIP_DEPTH = 2
@@ -907,8 +911,12 @@ def combine_vi_documents(documents: list[bytes]) -> bytes:
 
 def load_neo_xml() -> dict[str, bytes]:
     """从固定提交只读提取中文 XML。地区 ID 来自 TitleID，不按相似游戏名跨区复制。"""
-    raw = http_get(f"https://codeload.github.com/lx8s8/NeoEnabler-zh/zip/{NEO_COMMIT}")
+    revision = NEO_COMMIT or github_api_get(f"repos/{NEO_REPO}/commits/main")["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("NeoEnabler 提交号无效")
+    raw = http_get(f"https://codeload.github.com/{NEO_REPO}/zip/{revision}")
     result: dict[str, bytes] = {}
+    blobs: dict[str, str] = {}
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
         for info in zf.infolist():
             path = PurePosixPath(info.filename)
@@ -917,6 +925,9 @@ def load_neo_xml() -> dict[str, bytes]:
             if info.file_size > MAX_ZIP_ENTRY_BYTES:
                 raise ValueError(f"XML 过大 {path}")
             content = zf.read(info)
+            if path.name in blobs:
+                raise ValueError(f"NeoEnabler XML 文件名重复 {path}")
+            blobs[path.name] = hashlib.sha1(b"blob %d\0" % len(content) + content).hexdigest()
             root = ET.fromstring(content)
             ids = [node.text or "" for node in root.findall("TitleID/ID")]
             if not ids or not root.findall("Metadata"):
@@ -925,8 +936,22 @@ def load_neo_xml() -> dict[str, bytes]:
                 if not re.fullmatch(r"CUS[AB][0-9]{5}", tid) or tid in result:
                     raise ValueError(f"游戏 ID 错误或重复 {tid}，文件 {path}")
                 result[tid] = content
-    if len(result) != 181 or not set(STANDALONE_IDS).issubset(result):
-        raise ValueError(f"NeoEnabler 中文目录不完整，读取到 {len(result)} 个游戏 ID")
+        # The same manifest powers the offline fallback in the Chinese application.
+        index, = [n for n in zf.namelist() if n.split("/")[1:] == ["assets", "xml-zh-index.json"]]
+        manifest = json.loads(zf.read(index))
+        prefix = f"https://raw.githubusercontent.com/{NEO_REPO}/main/xml-zh/"
+        if (len(blobs) != len(manifest) or
+                {prefix + n: h for n, h in blobs.items()} != {e["download_url"]: e["sha"] for e in manifest}):
+            raise ValueError("中文目录与索引不一致")
+    tree = b"".join(b"100644 " + n.encode() + b"\0" + bytes.fromhex(blobs[n]) for n in sorted(blobs))
+    if NEO_TREE and hashlib.sha1(b"tree %d\0" % len(tree) + tree).hexdigest() != NEO_TREE:
+        raise ValueError("NeoEnabler 中文目录与巡检版本不一致")
+    for tid, version in PROTECTED.items():
+        if tid not in result or not any(
+            version in m.get("AppVer", "").split(",") and "pro" in m.get("NeoRequires", "")
+            for m in ET.fromstring(result[tid]).findall("Metadata")
+        ):
+            raise ValueError(f"NeoEnabler 缺少本地适配 {tid} {version}")
     return result
 
 
@@ -947,6 +972,10 @@ def merge_neo_xml(tid: str, existing: bytes | None, addition: bytes) -> bytes:
                 if old_name == name and old.get("Title") == meta.get("Title"):
                     raise ValueError(f"同名补丁指令冲突 {tid} {version} {name}")
                 continue
+            if tid in PROTECTED and PROTECTED[tid] in version.split(",") and meta.get("NeoRequires"):
+                # Preserve the tested names and therefore the user's settings hashes.
+                items[items.index(old)] = meta
+                break
             # 部分游戏的 60 和 120 帧共用指令，120 Hz 输出仍需独立开关。
             needs = meta.get("NeoRequires", "")
             if "120hz" in needs and "120" not in old_name and "120hz" not in old.get("NeoRequires", ""):
@@ -1072,6 +1101,8 @@ def build_all() -> None:
         f"VI-Patch Release: {VI_PATCH_TAG}\n"
         f"GTA VI 全量包版本: {latest_vi_version}\n"
     ).encode("utf-8")
+    if NEO_COMMIT:
+        ver_msg += f"NeoEnabler-zh {NEO_COMMIT} / xml-zh {NEO_TREE}\n".encode()
     for meta_file in (
         "patches/build.txt",
         "patches/xml/build.txt",

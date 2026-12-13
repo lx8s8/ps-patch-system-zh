@@ -1,0 +1,67 @@
+name: 翻译 NeoEnabler 新增词条
+
+on:
+  schedule:
+    - cron: "7 5,11,17,23 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/translate-neo.yml
+      - scripts/translate_neo.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neo-translation
+  cancel-in-progress: false
+
+jobs:
+  glossary:
+    if: github.repository == 'lx8s8/ps-patch-system-zh' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: gasb07/NeoEnabler
+          ref: main
+          sparse-checkout: xml
+          path: upstream
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: lx8s8/NeoEnabler-zh
+          ref: main
+          sparse-checkout: xml
+          path: chinese
+          persist-credentials: false
+      - name: 只翻译新增的公开标题、名称和说明
+        id: translate
+        env:
+          LLM_API_URL: ${{ secrets.LLM_API_URL }}
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+          LLM_MODEL: ${{ secrets.LLM_MODEL }}
+        run: |
+          if [[ -z "$LLM_API_URL" || -z "$LLM_API_KEY" || -z "$LLM_MODEL" ]]; then
+            echo "::warning::未配置增量翻译服务，未收录的词条将等待下轮翻译"
+          fi
+          python3 scripts/translate_neo.py upstream chinese
+      - name: 保存词典供中文库读取
+        if: always() && (steps.translate.outcome == 'success' || steps.translate.outcome == 'failure')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git add -- translations/neo.json
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "同步 NeoEnabler 新增中文词条 [skip ci]"
+          gh auth setup-git
+          git push origin HEAD:main

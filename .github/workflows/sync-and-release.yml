@@ -42,6 +42,8 @@ jobs:
     outputs:
       sys_changed: ${{ steps.check.outputs.sys_changed }}
       xml_changed: ${{ steps.check.outputs.xml_changed }}
+      neo_sha: ${{ steps.check.outputs.neo_sha }}
+      neo_tree: ${{ steps.check.outputs.neo_tree }}
       sys_sha: ${{ steps.check.outputs.sys_sha }}
       game_tag: ${{ steps.check.outputs.game_tag }}
       base_game_tag: ${{ steps.check.outputs.base_game_tag }}
@@ -55,7 +57,7 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: 对比三个上游最新提交与 Release
+      - name: 对比上游发布和 NeoEnabler 中文目录
         id: check
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -70,6 +72,10 @@ jobs:
           VI_SOURCE_DESC=$(jq -r '.description // ""' <<< "$VI_RESOLVED")
 
           BASE_GAME_TAG=$(jq -r '.base_game_patch_tag // "1792785960"' state/upstream.json 2>/dev/null || echo "1792785960")
+          NEO_SHA=$(gh api repos/lx8s8/NeoEnabler-zh/commits/main --jq .sha)
+          NEO_TREE=$(gh api "repos/lx8s8/NeoEnabler-zh/git/trees/$NEO_SHA" --jq '.tree[] | select(.type=="tree" and .path=="xml-zh") | .sha')
+          [[ "$NEO_SHA" =~ ^[0-9a-f]{40}$ && "$NEO_TREE" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          OLD_NEO=$(jq -r '.neo_xml_tree // ""' state/upstream.json)
           OLD_SYS=$(jq -r '.ps_patch_system // ""' state/upstream.json 2>/dev/null || echo "")
           OLD_GAME=$(jq -r '.ps_game_patch_tag // ""' state/upstream.json 2>/dev/null || echo "")
           OLD_VI_TAG=$(jq -r '.vi_patch_tag // ""' state/upstream.json 2>/dev/null || echo "")
@@ -82,6 +88,10 @@ jobs:
           if [ "${{ inputs.force_payload }}" = "true" ] || [ "$SYS_SHA" != "$OLD_SYS" ]; then
             SYS_CHANGED=true
             REASONS+=("Payload")
+          fi
+          if [ "$NEO_TREE" != "$OLD_NEO" ]; then
+            XML_CHANGED=true
+            REASONS+=("NeoEnabler-zh")
           fi
           if [ "$GAME_TAG" != "$OLD_GAME" ]; then
             XML_CHANGED=true
@@ -125,6 +135,8 @@ jobs:
           echo "change_label:    $CHANGE_LABEL"
 
           {
+            echo "neo_sha=$NEO_SHA"
+            echo "neo_tree=$NEO_TREE"
             echo "sys_changed=$SYS_CHANGED"
             echo "xml_changed=$XML_CHANGED"
             echo "sys_sha=$SYS_SHA"
@@ -313,6 +325,8 @@ jobs:
       - name: 合并历史补丁 + VI-Patch 并执行增量中文翻译
         env:
           BASE_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
+          NEO_COMMIT: ${{ needs.check-upstream.outputs.neo_sha }}
+          NEO_TREE: ${{ needs.check-upstream.outputs.neo_tree }}
           LATEST_GAME_PATCH_TAG: ${{ needs.check-upstream.outputs.game_tag }}
           VI_PATCH_TAG: ${{ needs.check-upstream.outputs.vi_tag }}
           VI_PATCH_SOURCE_JSON: ${{ needs.check-upstream.outputs.vi_source_json }}
@@ -342,6 +356,8 @@ jobs:
     permissions:
       contents: write
     env:
+      NEO_SHA: ${{ needs.check-upstream.outputs.neo_sha }}
+      NEO_TREE: ${{ needs.check-upstream.outputs.neo_tree }}
       SYS_SHA: ${{ needs.check-upstream.outputs.sys_sha }}
       BASE_GAME_TAG: ${{ needs.check-upstream.outputs.base_game_tag }}
       GAME_TAG: ${{ needs.check-upstream.outputs.game_tag }}
@@ -405,26 +421,6 @@ jobs:
           ls -lh final-assets/
           (cd final-assets && sha256sum -- * > SHA256SUMS.txt)
 
-      - name: 回写最新上游状态与翻译词典
-        run: |
-          set -euo pipefail
-          mkdir -p state
-          jq -n \
-            --arg base "$BASE_GAME_TAG" \
-            --arg sys "$SYS_SHA" \
-            --arg game "$GAME_TAG" \
-            --arg vi_tag "$VI_TAG" \
-            --arg vi_asset "$VI_ASSET_ID" \
-            '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch_tag:$vi_tag, vi_patch_asset_id:$vi_asset}' > state/upstream.json
-
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add state/upstream.json translations/
-          if ! git diff --cached --quiet; then
-            git commit -m "chore: 同步上游版本并锁定新增中文词典 [skip ci]"
-            git push
-          fi
-
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -439,6 +435,7 @@ jobs:
 
           ## 上游同步版本
           - **ps-patch-system**：\`$SYS_SHA\`（本次重编：\`${{ needs.build-payload.result == 'success' }}\`）
+          - [NeoEnabler 中文 XML](https://github.com/lx8s8/NeoEnabler-zh/tree/$NEO_SHA/xml-zh)
           - **PS-Game-Patch**：基线 \`$BASE_GAME_TAG\` / 最新 \`$GAME_TAG\`
           - **VI-Patch (GTA VI PS5)**：\`$VI_TAG\`
 
@@ -480,4 +477,25 @@ jobs:
 
           gh release create "$TAG" final-assets/* \
             --title "PS Patch System 中文整合版 $TAG [$CHANGE_LABEL]" \
-            --notes-file "$NOTES_FILE"
+            --target "$GITHUB_SHA" --notes-file "$NOTES_FILE"
+
+      - name: 回写最新上游状态与翻译词典
+        run: |
+          set -euo pipefail
+          mkdir -p state
+          jq -n \
+            --arg neo "$NEO_TREE" \
+            --arg base "$BASE_GAME_TAG" \
+            --arg sys "$SYS_SHA" \
+            --arg game "$GAME_TAG" \
+            --arg vi_tag "$VI_TAG" \
+            --arg vi_asset "$VI_ASSET_ID" \
+            '{base_game_patch_tag:$base, ps_patch_system:$sys, ps_game_patch_tag:$game, vi_patch_tag:$vi_tag, vi_patch_asset_id:$vi_asset, neo_xml_tree:$neo}' > state/upstream.json
+
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add state/upstream.json translations/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: 同步上游版本并锁定新增中文词典 [skip ci]"
+            git push
+          fi
