@@ -22,6 +22,7 @@
 
 | 下载项 | 适用场景 | 永久最新直链 |
 | :--- | :--- | :--- |
+| **[神秘海域：德雷克合集 · 亚洲版 1.02](https://github.com/lx8s8/NeoEnabler-zh/blob/main/assets/CUSA01399.xml)** | 三部各有 1440p、1620p、1800p、4K、4K（8 GiB） | [下载 CUSA01399.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/CUSA01399.xml) |
 | **[尼尔：机械纪元 · 港版 1.04](https://github.com/lx8s8/NeoEnabler-zh/blob/main/xml-zh/CUSA06592.xml)** | 标准版与整合包共用 1440p、1620p、1800p，包含离线结局 E | [下载 CUSA06592.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/CUSA06592.xml) |
 | **`PPSA38500.xml`** | 适用于 VI-Patch 支持的最新 GTA VI 游戏版本，可下载单文件直接覆盖 | [下载最新 PPSA38500.xml](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/PPSA38500.xml) |
 | **`vi-patch-zh.zip`** | 包含可直接安装的多版本 XML，以及 `<游戏版本>/PPSA38500.xml` 单版本目录 | [下载最新 vi-patch-zh.zip](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/vi-patch-zh.zip) |
@@ -29,7 +30,13 @@
 | **PS5 汉化 Payload** | PS5 注入用（压缩加载版 / 未压缩备用） | [loader-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-prospero.elf) / [bundle-prospero.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-prospero.elf) |
 | **PS4 汉化 Payload** | PS4 注入用（压缩加载版 / 未压缩备用） | [loader-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-loader-orbis.elf) / [bundle-orbis.elf](https://github.com/lx8s8/ps-patch-system-zh/releases/latest/download/patch-bundle-orbis.elf) |
 
-全量包已合并 [NeoEnabler 中文 XML](https://github.com/lx8s8/NeoEnabler-zh/tree/main/xml-zh)，覆盖 51 款游戏、180 个游戏 ID。分辨率选项的 Pro、8 GiB 和 120 Hz 要求以各档说明为准。
+全量包已合并 [NeoEnabler 中文 XML](https://github.com/lx8s8/NeoEnabler-zh/tree/main/xml-zh)，覆盖 51 款游戏、181 个游戏 ID。分辨率选项的 Pro、8 GiB 和 120 Hz 要求以各档说明为准。
+
+## 神秘海域：德雷克合集 · 亚洲版 CUSA01399
+
+适用于 1.02，需配合 NeoEnabler。备份同名文件后，将独立 XML 放到 `/data/user/patches/xml_orbis/`。也可从全量包安装。PS5 Pro 上三部均短测过 1440p，第一部另测普通 4K。其他档位待实测。
+
+仅开启第一部普通 4K 再切到第三部曾闪退一次，原因待确认。切换作品前请彻底退出合集，给第一部和要玩的作品选择相同档位。
 
 ## 尼尔：机械纪元 · 港版 CUSA06592
 

@@ -40,7 +40,9 @@ VI_PATCH_SOURCE_JSON = os.environ.get("VI_PATCH_SOURCE_JSON", "").strip()
 VI_TITLE_ID = "PPSA38500"
 VI_XML_FILENAME = f"{VI_TITLE_ID}.xml"
 NIER_ID = "CUSA06592"
-NEO_COMMIT = "a2da17dc746eea4f709f72386884d47ccbc20ded"
+DRAKE_ID = "CUSA01399"
+STANDALONE_IDS = (NIER_ID, DRAKE_ID)
+NEO_COMMIT = "5bfaaa78ea25eb329de56c55ab024882b0ebd25d"
 VI_VERSION_PATTERN = re.compile(r"^[0-9]+(?:\.[0-9]+)+$")
 VI_PATH_VERSION_PATTERN = re.compile(r"(?:^|[^0-9])v?([0-9]+(?:\.[0-9]+)+)(?:[^0-9]|$)", re.IGNORECASE)
 MAX_NESTED_ZIP_DEPTH = 2
@@ -923,7 +925,7 @@ def load_neo_xml() -> dict[str, bytes]:
                 if not re.fullmatch(r"CUS[AB][0-9]{5}", tid) or tid in result:
                     raise ValueError(f"游戏 ID 错误或重复 {tid}，文件 {path}")
                 result[tid] = content
-    if len(result) != 180 or NIER_ID not in result:
+    if len(result) != 181 or not set(STANDALONE_IDS).issubset(result):
         raise ValueError(f"NeoEnabler 中文目录不完整，读取到 {len(result)} 个游戏 ID")
     return result
 
@@ -1054,7 +1056,6 @@ def build_all() -> None:
     for tid, addition in neo.items():
         path = f"patches/xml_orbis/{tid}.xml"
         files[path] = merge_neo_xml(tid, files.get(path), addition)
-    nier_path = f"patches/xml_orbis/{NIER_ID}.xml"
     latest_vi_xml = vi_files[f"{latest_vi_version}/{VI_XML_FILENAME}"]
     vi_install_path = f"patches/xml_prospero/{VI_XML_FILENAME}"
     files[vi_install_path] = latest_vi_xml
@@ -1083,7 +1084,8 @@ def build_all() -> None:
 
     # 8. 打包生成全量包 dist/patch1-zh.zip，并单独导出 VI-Patch 独立包与裸 XML（方便日常单更）
     DIST_DIR.mkdir(parents=True, exist_ok=True)
-    (DIST_DIR / f"{NIER_ID}.xml").write_bytes(files[nier_path])
+    for tid in STANDALONE_IDS:
+        (DIST_DIR / f"{tid}.xml").write_bytes(files[f"patches/xml_orbis/{tid}.xml"])
     out_zip = DIST_DIR / "patch1-zh.zip"
     with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
         for path in sorted(files):
@@ -1110,7 +1112,7 @@ def build_all() -> None:
 
     summary = (
         f"- 构建时间：`{now_str}`\n"
-        f"- 已合入 NeoEnabler 中文 XML，覆盖 {len(neo)} 个游戏 ID，含港版《尼尔》1.04 三档。\n"
+        f"- 已合入 NeoEnabler 中文 XML，覆盖 {len(neo)} 个游戏 ID，含港版《尼尔》1.04 三档和亚洲版《神秘海域：德雷克合集》1.02 三部各五档。\n"
         f"- 全量包 XML 总数：**{sum(dir_counts.values())}**（`xml_orbis`: {dir_counts.get('patches/xml_orbis', 0)}，"
         f"`xml_prospero`: {dir_counts.get('patches/xml_prospero', 0)}，`xml`: {dir_counts.get('patches/xml', 0)}）\n"
         f"- VI-Patch 独立包包含版本：`{', '.join(vi_versions)}`，可安装 `{vi_install_path}` 同时载入这些版本\n"

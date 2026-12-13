@@ -49,16 +49,19 @@ class NeoCatalogTests(unittest.TestCase):
         content = io.BytesIO()
         with ZipFile(content, "w") as zf:
             zf.writestr("repo/xml/original.xml", b"ignored")
-            for tid in [mod.NIER_ID] + [f"CUSA{i:05d}" for i in range(179)]:
+            for tid in list(mod.STANDALONE_IDS) + [f"CUSA{i:05d}" for i in range(179)]:
                 zf.writestr(f"repo/xml-zh/{tid}.xml", sample(tid, "测试"))
         with patch.object(mod, "http_get", return_value=content.getvalue()):
-            self.assertEqual(len(mod.load_neo_xml()), 180)
+            self.assertEqual(len(mod.load_neo_xml()), 181)
 
     def test_export_matches_full_pack(self):
         tid = mod.NIER_ID
         key = f"patches/xml_orbis/{tid}.xml"
         offline = sample(tid, "离线结局", version="mask")
-        neo = {tid: sample(tid, "1440p 测试", mode="pro", value="2")}
+        drake = ET.fromstring(sample(mod.DRAKE_ID, "1440p", mode="pro", version="01.02"))
+        ET.SubElement(drake.find("TitleID"), "ID").text = "CUSA02320"
+        neo = {tid: sample(tid, "1440p 测试", mode="pro", value="2"),
+               mod.DRAKE_ID: ET.tostring(drake)}
         vi = {"01.00": sample(mod.VI_TITLE_ID, "示例")}
         def base(_url, files):
             files[key] = offline
@@ -71,6 +74,10 @@ class NeoCatalogTests(unittest.TestCase):
             mod.build_all()
             with ZipFile(Path(tmp, "patch1-zh.zip")) as z:
                 data = z.read(key)
+                asian = z.read(f"patches/xml_orbis/{mod.DRAKE_ID}.xml")
+                self.assertEqual(Path(tmp, mod.DRAKE_ID + ".xml").read_bytes(), asian)
+                self.assertEqual([n.text for n in ET.fromstring(asian).findall("TitleID/ID")], [mod.DRAKE_ID])
+                self.assertEqual(ET.fromstring(asian).find("Metadata").get("AppVer"), "01.02")
             self.assertEqual(Path(tmp, tid + ".xml").read_bytes(), data)
             self.assertEqual([m.get("AppVer") for m in ET.fromstring(data).findall("Metadata")],
                              ["mask", "01.04,1.04"])
