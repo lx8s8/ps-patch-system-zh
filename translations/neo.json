@@ -1,5 +1,22 @@
 {
-  "Name": {},
-  "Note": {},
-  "Title": {}
+  "Name": {
+    "Disable Dynamic Resolution": "禁用动态分辨率",
+    "Draw Distance & LOD 2x (PC High)": "视距与 LOD 2 倍（PC 高）",
+    "Draw Distance & LOD 4x": "视距与 LOD 4 倍",
+    "Draw Distance 8x + Force LOD 0": "视距 8 倍 + 强制 LOD 0"
+  },
+  "Note": {
+    "2560x1440 output and render in PS4 Pro mode (stock Pro max is 1080p). Enable only one resolution entry.": "在 PS4 Pro 模式下输出和渲染为 2560x1440（原生 Pro 最大为 1080p）。仅启用一个分辨率选项。",
+    "2880x1620 output and render in PS4 Pro mode (stock Pro max is 1080p). Enable only one resolution entry.": "在 PS4 Pro 模式下输出和渲染为 2880x1620（原生 Pro 最大为 1080p）。仅启用一个分辨率选项。",
+    "3200x1800 output and render in PS4 Pro mode (stock Pro max is 1080p). Enable only one resolution entry.": "在 PS4 Pro 模式下输出和渲染为 3200x1800（原生 Pro 最大为 1080p）。仅启用一个分辨率选项。",
+    "3840x2160 output and render in PS4 Pro mode (stock Pro max is 1080p). Enable only one resolution entry.": "在 PS4 Pro 模式下输出和渲染为 3840x2160（原生 Pro 最大为 1080p）。仅启用一个分辨率选项。",
+    "8x culling distance (lodScale = 0.125) and forces highest-detail LOD 0 on all meshes (disables LOD reduction). Heavier GPU load; enable only one LOD entry.": "8 倍裁剪距离（lodScale = 0.125），并强制所有网格使用最高细节 LOD 0（禁用 LOD 降级）。GPU 负载较重；仅启用一个 LOD 选项。",
+    "Doubles grass/prop culling and mesh LOD switch distances (lodScale = 0.5, matching PC High). Enable only one LOD entry.": "草地/道具裁剪和网格 LOD 切换距离加倍（lodScale = 0.5，匹配 PC 高设置）。仅启用一个 LOD 选项。",
+    "Locks render scale to 1.0x (disables Dynamic Resolution Scaling). Works alone or with any resolution entry.": "将渲染缩放锁定为 1.0x（禁用动态分辨率缩放）。可单独使用或与任何分辨率选项配合使用。",
+    "Quadruples grass/prop culling and mesh LOD switch distances (lodScale = 0.25) to greatly reduce pop-in. Enable only one LOD entry.": "草地/道具裁剪和网格 LOD 切换距离增加四倍（lodScale = 0.25），大幅减少画面突变。仅启用一个 LOD 选项。",
+    "Runs the game above 60 fps, up to 120 fps depending on the scene and resolution, by lowering the 1/60s delta-time floor to 1/1000s. The manager turns on the 120 Hz video output when you enable it, and your TV or monitor must accept 120 Hz. Works alone or with any resolution entry.": "通过将 1/60 秒的动态帧时下限降低到 1/1000 秒，使游戏帧率超过 60 FPS，最高可达 120 FPS，具体取决于场景和分辨率。启用时管理器会开启 120 Hz 视频输出，您的电视或显示器必须支持 120 Hz。可单独使用或与任何分辨率选项配合使用。"
+  },
+  "Title": {
+    "NieR Replicant": "尼尔 复制人 (NieR Replicant)"
+  }
 }
