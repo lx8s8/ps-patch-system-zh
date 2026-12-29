@@ -3,7 +3,8 @@
     "Disable Dynamic Resolution": "禁用动态分辨率",
     "Draw Distance & LOD 2x (PC High)": "视距与 LOD 2 倍（PC 高）",
     "Draw Distance & LOD 4x": "视距与 LOD 4 倍",
-    "Draw Distance 8x + Force LOD 0": "视距 8 倍 + 强制 LOD 0"
+    "Draw Distance 8x + Force LOD 0": "视距 8 倍 + 强制 LOD 0",
+    "V-Sync off (for VRR displays)": "关闭垂直同步（适用于 VRR 显示器）"
   },
   "Note": {
     "2560x1440 output and render in PS4 Pro mode (stock Pro max is 1080p). Enable only one resolution entry.": "在 PS4 Pro 模式下输出和渲染为 2560x1440（原生 Pro 最大为 1080p）。仅启用一个分辨率选项。",
@@ -17,9 +18,11 @@
     "Native 3200x1800 render and output in PS4 Pro mode instead of 2560x1440. Enable only one resolution entry. Requires NEO Enabler.": "在 PS4 Pro 模式下，原生 3200x1800 渲染和输出，替代 2560x1440。仅启用一个分辨率条目。需要 NEO Enabler。",
     "Native 3840x2160 render and output in PS4 Pro mode instead of 2560x1440. Enable only one resolution entry. Requires NEO Enabler.": "在 PS4 Pro 模式下，原生 3840x2160 渲染和输出，替代 2560x1440。仅启用一个分辨率条目。需要 NEO Enabler。",
     "Quadruples grass/prop culling and mesh LOD switch distances (lodScale = 0.25) to greatly reduce pop-in. Enable only one LOD entry.": "草地/道具裁剪和网格 LOD 切换距离增加四倍（lodScale = 0.25），大幅减少画面突变。仅启用一个 LOD 选项。",
-    "Runs the game above 60 fps, up to 120 fps depending on the scene and resolution, by lowering the 1/60s delta-time floor to 1/1000s. The manager turns on the 120 Hz video output when you enable it, and your TV or monitor must accept 120 Hz. Works alone or with any resolution entry.": "通过将 1/60 秒的动态帧时下限降低到 1/1000 秒，使游戏帧率超过 60 FPS，最高可达 120 FPS，具体取决于场景和分辨率。启用时管理器会开启 120 Hz 视频输出，您的电视或显示器必须支持 120 Hz。可单独使用或与任何分辨率选项配合使用。"
+    "Runs the game above 60 fps, up to 120 fps depending on the scene and resolution, by lowering the 1/60s delta-time floor to 1/1000s. The manager turns on the 120 Hz video output when you enable it, and your TV or monitor must accept 120 Hz. Works alone or with any resolution entry.": "通过将 1/60 秒的动态帧时下限降低到 1/1000 秒，使游戏帧率超过 60 FPS，最高可达 120 FPS，具体取决于场景和分辨率。启用时管理器会开启 120 Hz 视频输出，您的电视或显示器必须支持 120 Hz。可单独使用或与任何分辨率选项配合使用。",
+    "Shows each frame as soon as it is ready, so the frame rate is not held at 60 when the game cannot reach 120. Made for VRR displays: without VRR the image tears. Use it with 60 FPS Unlock and the 120 Hz video output. Works with any resolution entry.": "每帧准备好后立即显示，因此当游戏无法达到 120 帧时，帧率不会被限制在 60。专为 VRR 显示器设计：无 VRR 时画面会撕裂。请与 60 FPS 解锁和 120 Hz 视频输出一起使用。支持任何分辨率设置。"
   },
   "Title": {
+    "Mad Max (CUSA00103)": "疯狂麦克斯 (Mad Max) (Mad Max (CUSA00103))",
     "Mafia: Definitive Edition": "黑手党：最终版 (Mafia: Definitive Edition)",
     "NieR Replicant": "尼尔 复制人 (NieR Replicant)",
     "RESIDENT EVIL 6 (CUSA03840)": "生化危机 6 (RESIDENT EVIL 6) (RESIDENT EVIL 6 (CUSA03840))",
